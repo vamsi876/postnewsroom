@@ -1,0 +1,1138 @@
+import bcrypt from "bcryptjs";
+import { prisma } from "@postnewsroom/db";
+import type { Prisma } from "@postnewsroom/db";
+import {
+  canDecideApproval,
+  canManageWorkspace,
+  contentHash,
+  isProviderId,
+  isRole,
+  product,
+  providerSpec,
+  type Role,
+  type Scope,
+} from "@postnewsroom/shared";
+import { audit } from "./audit";
+import { requireScope, type Actor } from "./actor";
+import { encryptJson, decryptJson, encryptString } from "./crypto";
+import { DomainError } from "./errors";
+import { id, randomToken, sha256 } from "./ids";
+import { notifyAdmins } from "./notify";
+import { adapterFor, exchange } from "./providers";
+import { simplePdf } from "./pdf";
+import { enqueueWebhook } from "./webhooks";
+import type { VoiceProfile } from "@postnewsroom/shared";
+
+const SESSION_DAYS = 30;
+
+export function slugify(value: string): string {
+  const slug = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 48);
+  return slug || "desk";
+}
+
+export function asVoice(value: unknown): VoiceProfile {
+  const raw = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const strings = (input: unknown) => (Array.isArray(input) ? input.filter((item): item is string => typeof item === "string") : []);
+  return {
+    tone: typeof raw.tone === "string" ? raw.tone : "",
+    principles: strings(raw.principles),
+    avoid: strings(raw.avoid),
+    exemplars: strings(raw.exemplars),
+    avgLength: typeof raw.avgLength === "number" ? raw.avgLength : 0,
+    learnedSummary: typeof raw.learnedSummary === "string" ? raw.learnedSummary : "",
+  };
+}
+
+async function issueSession(userId: string) {
+  const token = randomToken();
+  const csrf = randomToken(16);
+  await prisma.session.create({
+    data: {
+      id: id("ses"),
+      userId,
+      tokenHash: sha256(token),
+      expiresAt: new Date(Date.now() + SESSION_DAYS * 86400000),
+    },
+  });
+  return { token, csrf };
+}
+
+export async function registerUser(input: { email: string; name: string; password: string }) {
+  const email = input.email.trim().toLowerCase();
+  if (!email.includes("@")) throw new DomainError("VALIDATION", "Enter a real email.");
+  if (input.password.length < 8) throw new DomainError("VALIDATION", "Use at least 8 characters.");
+  const existing = await prisma.user.findUnique({ where: { email } });
+  if (existing) throw new DomainError("CONFLICT", "An account with that email already exists.", 409);
+  const user = await prisma.user.create({
+    data: {
+      id: id("usr"),
+      email,
+      name: input.name.trim() || email,
+      passwordHash: await bcrypt.hash(input.password, 10),
+    },
+  });
+  const workspace = await prisma.workspace.create({
+    data: {
+      id: id("ws"),
+      name: `${user.name}'s studio`,
+      slug: `${slugify(user.name)}-${user.id.slice(-6)}`,
+      guardrail: {
+        create: {
+          id: id("grd"),
+          bannedTopics: [],
+          maxPostsPerDay: 12,
+          maxRepliesPerHour: 20,
+          dailyBudgetCents: 500,
+          quietHoursStart: 21,
+          quietHoursEnd: 7,
+        },
+      },
+      llmConfig: { create: { id: id("llm"), provider: "demo", model: "demo" } },
+    },
+  });
+  await prisma.membership.create({
+    data: { id: id("mem"), workspaceId: workspace.id, userId: user.id, role: "OWNER" },
+  });
+  const session = await issueSession(user.id);
+  await audit({
+    workspaceId: workspace.id,
+    actor: { type: "user", id: user.id, scopes: ["read"] },
+    action: "workspace.created",
+    targetType: "workspace",
+    targetId: workspace.id,
+  });
+  return { user: publicUser(user), workspace, session };
+}
+
+export async function loginUser(email: string, password: string) {
+  const user = await prisma.user.findUnique({ where: { email: email.trim().toLowerCase() } });
+  const ok = user ? await bcrypt.compare(password, user.passwordHash) : false;
+  if (!user || !ok) throw new DomainError("AUTH", "Email or password is wrong.", 401);
+  const session = await issueSession(user.id);
+  return { user: publicUser(user), session };
+}
+
+export async function loginDemo() {
+  const user = await prisma.user.findUnique({ where: { email: "ava@northwind.studio" } });
+  if (!user) throw new DomainError("NOT_FOUND", "The demo desk is not seeded yet.", 404);
+  return { user: publicUser(user), session: await issueSession(user.id) };
+}
+
+export async function logoutToken(token: string) {
+  await prisma.session.deleteMany({ where: { tokenHash: sha256(token) } });
+}
+
+export async function userFromToken(token: string) {
+  const session = await prisma.session.findUnique({
+    where: { tokenHash: sha256(token) },
+    include: { user: { include: { memberships: { include: { workspace: true } } } } },
+  });
+  if (!session || session.expiresAt.getTime() < Date.now()) return null;
+  return session.user;
+}
+
+export async function userFromApiKey(token: string) {
+  const row = await prisma.apiKey.findUnique({
+    where: { hash: sha256(token) },
+    include: { user: true },
+  });
+  if (!row || row.revokedAt) return null;
+  await prisma.apiKey.update({ where: { id: row.id }, data: { lastUsedAt: new Date() } });
+  return row;
+}
+
+function publicUser(user: { id: string; email: string; name: string }) {
+  return { id: user.id, email: user.email, name: user.name };
+}
+
+export async function requireMembership(workspaceId: string, userId: string) {
+  const membership = await prisma.membership.findUnique({
+    where: { workspaceId_userId: { workspaceId, userId } },
+    include: { workspace: true },
+  });
+  if (!membership) throw new DomainError("FORBIDDEN", "You are not in this workspace.", 403);
+  return membership;
+}
+
+async function requireBrand(workspaceId: string, brandId: string) {
+  const brand = await prisma.brand.findFirst({
+    where: { id: brandId, workspaceId },
+    include: { accounts: true, examples: { orderBy: { createdAt: "desc" }, take: 12 } },
+  });
+  if (!brand) throw new DomainError("NOT_FOUND", "That brand is not in this workspace.", 404);
+  return brand;
+}
+
+export async function createBrand(input: {
+  workspaceId: string;
+  actor: Actor;
+  name: string;
+  description?: string;
+  timezone?: string;
+  pillars?: string[];
+  goals?: string;
+  voice?: VoiceProfile;
+}) {
+  if (!canManageWorkspace((input.actor.role ?? "VIEWER") as Role) && input.actor.type !== "api_key") {
+    requireScope(input.actor, "draft");
+  }
+  const brand = await prisma.brand.create({
+    data: {
+      id: id("br"),
+      workspaceId: input.workspaceId,
+      name: input.name.trim(),
+      slug: `${slugify(input.name)}-${id("x").slice(-4)}`,
+      description: input.description ?? "",
+      timezone: input.timezone ?? "UTC",
+      pillars: input.pillars ?? [],
+      goals: input.goals ?? "",
+      voice: {
+        tone: input.voice?.tone ?? "",
+        principles: input.voice?.principles ?? [],
+        avoid: input.voice?.avoid ?? [],
+        exemplars: input.voice?.exemplars ?? [],
+        avgLength: input.voice?.avgLength ?? 0,
+        learnedSummary: "",
+      },
+    },
+  });
+  await audit({
+    workspaceId: input.workspaceId,
+    actor: input.actor,
+    action: "brand.created",
+    targetType: "brand",
+    targetId: brand.id,
+  });
+  return brand;
+}
+
+export async function listBrands(workspaceId: string) {
+  return prisma.brand.findMany({ where: { workspaceId }, orderBy: { name: "asc" }, include: { accounts: true } });
+}
+
+export async function updateBrand(
+  workspaceId: string,
+  brandId: string,
+  actor: Actor,
+  patch: { name?: string; description?: string; goals?: string; pillars?: string[]; timezone?: string; voice?: VoiceProfile; bestHours?: number[] },
+) {
+  await requireBrand(workspaceId, brandId);
+  const brand = await prisma.brand.update({
+    where: { id: brandId },
+    data: {
+      name: patch.name,
+      description: patch.description,
+      goals: patch.goals,
+      pillars: patch.pillars,
+      timezone: patch.timezone,
+      bestHours: patch.bestHours,
+      voice: patch.voice
+        ? {
+            tone: patch.voice.tone,
+            principles: patch.voice.principles,
+            avoid: patch.voice.avoid,
+            exemplars: patch.voice.exemplars,
+            avgLength: patch.voice.avgLength,
+            learnedSummary: patch.voice.learnedSummary,
+          }
+        : undefined,
+    },
+  });
+  await audit({ workspaceId, actor, action: "brand.updated", targetType: "brand", targetId: brandId });
+  return brand;
+}
+
+export async function addMember(workspaceId: string, actor: Actor, email: string, role: string) {
+  if (actor.type === "user" && !canManageWorkspace((actor.role ?? "VIEWER") as Role)) {
+    throw new DomainError("FORBIDDEN", "Only an owner or admin can change the team.", 403);
+  }
+  if (!isRole(role) || role === "OWNER") throw new DomainError("VALIDATION", "Choose admin, editor, analyst, client, or viewer.");
+  const user = await prisma.user.findUnique({ where: { email: email.trim().toLowerCase() } });
+  if (!user) throw new DomainError("NOT_FOUND", "That person needs to register first. This version does not send invite email.", 404);
+  const membership = await prisma.membership.upsert({
+    where: { workspaceId_userId: { workspaceId, userId: user.id } },
+    update: { role },
+    create: { id: id("mem"), workspaceId, userId: user.id, role },
+  });
+  await audit({ workspaceId, actor, action: "member.upserted", targetType: "membership", targetId: membership.id, metadata: { role, email: user.email } });
+  return membership;
+}
+
+export async function listMembers(workspaceId: string) {
+  return prisma.membership.findMany({ where: { workspaceId }, include: { user: true }, orderBy: { createdAt: "asc" } });
+}
+
+export async function connectAccount(input: {
+  workspaceId: string;
+  actor: Actor;
+  brandId: string;
+  provider: string;
+  demo?: boolean;
+  handle?: string;
+  displayName?: string;
+  credentials?: Record<string, string>;
+  tokenExpiresAt?: string | null;
+}) {
+  requireScope(input.actor, "draft");
+  if (!canManageWorkspace((input.actor.role ?? "ADMIN") as Role) && input.actor.type === "user" && input.actor.role !== "ADMIN" && input.actor.role !== "OWNER") {
+    if (input.actor.role && input.actor.role !== "OWNER" && input.actor.role !== "ADMIN") {
+      throw new DomainError("FORBIDDEN", "Only an owner or admin can connect an account.", 403);
+    }
+  }
+  if (!isProviderId(input.provider)) throw new DomainError("VALIDATION", "Unknown network.");
+  const brand = await requireBrand(input.workspaceId, input.brandId);
+  if (input.demo) {
+    if (process.env.ALLOW_DEMO_ACCOUNTS === "false") {
+      throw new DomainError("FORBIDDEN", "Demo accounts are turned off on this server.", 403);
+    }
+    const handle = input.handle || `${slugify(brand.name)}.demo`;
+    return prisma.socialAccount.create({
+      data: {
+        id: id("acc"),
+        brandId: brand.id,
+        provider: input.provider,
+        handle,
+        displayName: input.displayName || brand.name,
+        status: "DEMO",
+        health: "HEALTHY",
+        healthDetail: "Demo account. Publishing stays on this server and returns a demo.social link.",
+        isDemo: true,
+        externalId: `demo:${input.provider}:${handle}`,
+      },
+    });
+  }
+  const credentials = input.credentials ?? {};
+  const adapter = adapterFor(input.provider, false);
+  const verified = await adapter.verifyCredentials(credentials, fetch);
+  return prisma.socialAccount.create({
+    data: {
+      id: id("acc"),
+      brandId: brand.id,
+      provider: input.provider,
+      handle: verified.handle,
+      displayName: verified.displayName,
+      externalId: verified.externalId,
+      credentialsEnc: encryptJson(credentials),
+      status: "CONNECTED",
+      health: "HEALTHY",
+      healthDetail: "Credentials were accepted.",
+      tokenExpiresAt: input.tokenExpiresAt ? new Date(input.tokenExpiresAt) : null,
+      lastCheckedAt: new Date(),
+      isDemo: false,
+    },
+  });
+}
+
+export async function listAccounts(workspaceId: string, brandId?: string) {
+  return prisma.socialAccount.findMany({
+    where: { brand: { workspaceId, ...(brandId ? { id: brandId } : {}) } },
+    orderBy: { createdAt: "asc" },
+  });
+}
+
+export async function checkConnections(workspaceId: string, actor: Actor) {
+  requireScope(actor, "read");
+  const accounts = await prisma.socialAccount.findMany({ where: { brand: { workspaceId } }, include: { brand: true } });
+  const results = [];
+  for (const account of accounts) {
+    let health = "HEALTHY";
+    let detail = "Credentials were accepted.";
+    if (account.isDemo) {
+      detail = "Demo account. No network was called.";
+    } else if (account.tokenExpiresAt && account.tokenExpiresAt.getTime() < Date.now()) {
+      health = "EXPIRED";
+      detail = "The saved token is past its expiry. Reconnect before queued posts fail.";
+    } else if (account.tokenExpiresAt && account.tokenExpiresAt.getTime() < Date.now() + 7 * 86400000) {
+      const days = Math.max(1, Math.ceil((account.tokenExpiresAt.getTime() - Date.now()) / 86400000));
+      health = "EXPIRING";
+      detail = `The token expires in ${days} day${days === 1 ? "" : "s"}. Reconnect it. This warning goes to every admin, not only the owner.`;
+    } else {
+      try {
+        const adapter = adapterFor(account.provider, false);
+        await adapter.verifyCredentials(decryptJson(account.credentialsEnc), fetch);
+      } catch (error) {
+        health = "DISCONNECTED";
+        detail = error instanceof Error ? error.message : "The account could not be checked.";
+      }
+    }
+    const changed = health !== account.health;
+    await prisma.socialAccount.update({
+      where: { id: account.id },
+      data: { health, healthDetail: detail, lastCheckedAt: new Date() },
+    });
+    if (changed && health !== "HEALTHY") {
+      await notifyAdmins({
+        workspaceId,
+        kind: "connection.health",
+        title: `${account.brand.name} on ${providerSpec(account.provider)?.label ?? account.provider} is ${health.toLowerCase()}`,
+        body: detail,
+        href: "/desk/accounts",
+      });
+      if (health === "EXPIRING" || health === "EXPIRED") {
+        await enqueueWebhook(workspaceId, "connection.expiring", {
+          accountId: account.id,
+          provider: account.provider,
+          health,
+          detail,
+        });
+      }
+    }
+    results.push({ id: account.id, health, detail });
+  }
+  await audit({ workspaceId, actor, action: "connection.checked", targetType: "workspace", targetId: workspaceId, metadata: { count: results.length } });
+  return results;
+}
+
+const postInclude = {
+  variants: true,
+  media: true,
+  targets: true,
+  approvals: { orderBy: { createdAt: "desc" as const }, take: 5 },
+  brand: true,
+} satisfies Prisma.PostInclude;
+
+function hashFor(input: { body: string; variants: { provider: string; body: string }[]; mediaIds: string[]; accountIds: string[] }) {
+  return contentHash(input);
+}
+
+export async function createPost(input: {
+  workspaceId: string;
+  actor: Actor;
+  brandId: string;
+  title?: string;
+  body: string;
+  accountIds?: string[];
+  variants?: { provider: string; body: string }[];
+  mediaIds?: string[];
+  scheduledAt?: string | null;
+  clientKey?: string | null;
+  agentRunId?: string;
+}) {
+  requireScope(input.actor, "draft");
+  const brand = await requireBrand(input.workspaceId, input.brandId);
+  if (input.clientKey) {
+    const existing = await prisma.post.findUnique({
+      where: { brandId_clientKey: { brandId: brand.id, clientKey: input.clientKey } },
+      include: postInclude,
+    });
+    if (existing) return existing;
+  }
+  const accountIds = await ownedAccounts(brand.id, input.accountIds ?? []);
+  const mediaIds = await ownedMedia(input.workspaceId, input.mediaIds ?? []);
+  const variants = (input.variants ?? []).filter((item) => isProviderId(item.provider));
+  const content = hashFor({ body: input.body, variants, mediaIds, accountIds });
+  const post = await prisma.post.create({
+    data: {
+      id: id("post"),
+      brandId: brand.id,
+      authorId: input.actor.type === "user" ? input.actor.id : "",
+      agentRunId: input.agentRunId ?? "",
+      title: input.title ?? "",
+      body: input.body,
+      contentHash: content,
+      status: "DRAFT",
+      accountIds,
+      clientKey: input.clientKey || null,
+      scheduledAt: input.scheduledAt ? new Date(input.scheduledAt) : null,
+      variants: { create: variants.map((item) => ({ id: id("var"), provider: item.provider, body: item.body })) },
+    },
+    include: postInclude,
+  });
+  if (mediaIds.length) {
+    await prisma.mediaAsset.updateMany({ where: { id: { in: mediaIds } }, data: { postId: post.id } });
+  }
+  await audit({
+    workspaceId: input.workspaceId,
+    actor: input.actor,
+    action: "post.drafted",
+    targetType: "post",
+    targetId: post.id,
+    metadata: { hash: content, agentRunId: input.agentRunId ?? "" },
+  });
+  return prisma.post.findUniqueOrThrow({ where: { id: post.id }, include: postInclude });
+}
+
+async function ownedAccounts(brandId: string, accountIds: string[]) {
+  if (!accountIds.length) return [];
+  const rows = await prisma.socialAccount.findMany({ where: { brandId, id: { in: accountIds } } });
+  if (rows.length !== new Set(accountIds).size) throw new DomainError("VALIDATION", "One of those accounts is not on this brand.");
+  return rows.map((row) => row.id);
+}
+
+async function ownedMedia(workspaceId: string, mediaIds: string[]) {
+  if (!mediaIds.length) return [];
+  const rows = await prisma.mediaAsset.findMany({ where: { workspaceId, id: { in: mediaIds } } });
+  if (rows.length !== new Set(mediaIds).size) throw new DomainError("VALIDATION", "One of those files is not in this workspace.");
+  return rows.map((row) => row.id);
+}
+
+export async function updatePost(
+  workspaceId: string,
+  postId: string,
+  actor: Actor,
+  patch: {
+    title?: string;
+    body?: string;
+    accountIds?: string[];
+    variants?: { provider: string; body: string }[];
+    mediaIds?: string[];
+    scheduledAt?: string | null;
+  },
+) {
+  requireScope(actor, "draft");
+  const post = await prisma.post.findFirst({
+    where: { id: postId, brand: { workspaceId } },
+    include: postInclude,
+  });
+  if (!post) throw new DomainError("NOT_FOUND", "Post not found.", 404);
+  const contentTouch = patch.body !== undefined || patch.variants !== undefined || patch.mediaIds !== undefined || patch.accountIds !== undefined;
+  if (contentTouch && post.targets.some((target) => target.externalId)) {
+    throw new DomainError(
+      "LOCKED",
+      "This post already has a network id. It cannot be edited in place. Duplicate the copy as a new draft after you confirm what is live.",
+      409,
+    );
+  }
+  const accountIds = patch.accountIds ? await ownedAccounts(post.brandId, patch.accountIds) : post.accountIds;
+  const mediaIds = patch.mediaIds ? await ownedMedia(workspaceId, patch.mediaIds) : post.media.map((file) => file.id);
+  const variants = patch.variants
+    ? patch.variants.filter((item) => isProviderId(item.provider))
+    : post.variants.map((item) => ({ provider: item.provider, body: item.body }));
+  const body = patch.body ?? post.body;
+  const nextHash = hashFor({ body, variants, mediaIds, accountIds });
+  if (patch.variants) {
+    await prisma.postVariant.deleteMany({ where: { postId } });
+    await prisma.postVariant.createMany({
+      data: variants.map((item) => ({ id: id("var"), postId, provider: item.provider, body: item.body })),
+    });
+  }
+  if (patch.mediaIds) {
+    await prisma.mediaAsset.updateMany({ where: { postId }, data: { postId: null } });
+    if (mediaIds.length) await prisma.mediaAsset.updateMany({ where: { id: { in: mediaIds } }, data: { postId } });
+  }
+  const updated = await prisma.post.update({
+    where: { id: postId },
+    data: {
+      title: patch.title,
+      body,
+      accountIds,
+      contentHash: nextHash,
+      scheduledAt: patch.scheduledAt === undefined ? undefined : patch.scheduledAt ? new Date(patch.scheduledAt) : null,
+    },
+    include: postInclude,
+  });
+  if (nextHash !== post.contentHash) {
+    if (patch.body && patch.body !== post.body) {
+      await prisma.voiceExample.create({
+        data: { id: id("vox"), brandId: post.brandId, source: "human_edit", before: post.body, after: patch.body, weight: 2 },
+      });
+    }
+    await prisma.approval.updateMany({
+      where: { postId, status: "PENDING" },
+      data: { status: "INVALIDATED", note: "The draft changed, so this approval no longer matches it." },
+    });
+    await audit({
+      workspaceId,
+      actor,
+      action: "approval.invalidated",
+      targetType: "post",
+      targetId: postId,
+      metadata: { from: post.contentHash, to: nextHash },
+    });
+    await enqueueWebhook(workspaceId, "approval.invalidated", { postId, hash: nextHash });
+  }
+  await audit({ workspaceId, actor, action: "post.updated", targetType: "post", targetId: postId, metadata: { hash: nextHash } });
+  return updated;
+}
+
+export async function listPosts(workspaceId: string, filter: { brandId?: string; from?: string; to?: string; status?: string }) {
+  return prisma.post.findMany({
+    where: {
+      brand: { workspaceId, ...(filter.brandId ? { id: filter.brandId } : {}) },
+      status: filter.status,
+      ...(filter.from || filter.to
+        ? { scheduledAt: { gte: filter.from ? new Date(filter.from) : undefined, lte: filter.to ? new Date(filter.to) : undefined } }
+        : {}),
+    },
+    include: postInclude,
+    orderBy: [{ scheduledAt: "asc" }, { createdAt: "desc" }],
+    take: 200,
+  });
+}
+
+export async function getPost(workspaceId: string, postId: string) {
+  const post = await prisma.post.findFirst({ where: { id: postId, brand: { workspaceId } }, include: postInclude });
+  if (!post) throw new DomainError("NOT_FOUND", "Post not found.", 404);
+  return post;
+}
+
+export async function submitPost(workspaceId: string, postId: string, actor: Actor, note = "") {
+  requireScope(actor, "draft");
+  const post = await getPost(workspaceId, postId);
+  const approval = await prisma.approval.create({
+    data: {
+      id: id("apr"),
+      workspaceId,
+      brandId: post.brandId,
+      kind: "POST",
+      status: "PENDING",
+      required: true,
+      postId: post.id,
+      contentHash: post.contentHash,
+      snapshot: snapshotOf(post),
+      requestedBy: actor.id,
+      note,
+      agentRunId: post.agentRunId,
+    },
+  });
+  await prisma.post.update({ where: { id: post.id }, data: { status: post.status === "DRAFT" ? "PENDING_APPROVAL" : post.status } });
+  await audit({ workspaceId, actor, action: "approval.requested", targetType: "approval", targetId: approval.id, metadata: { hash: post.contentHash } });
+  await enqueueWebhook(workspaceId, "approval.requested", { approvalId: approval.id, postId: post.id, hash: post.contentHash });
+  return approval;
+}
+
+function snapshotOf(post: { title: string; body: string; contentHash: string; accountIds: string[]; variants: { provider: string; body: string }[] }): Prisma.InputJsonValue {
+  return {
+    title: post.title,
+    body: post.body,
+    hash: post.contentHash,
+    accountIds: post.accountIds,
+    variants: post.variants.map((item) => ({ provider: item.provider, body: item.body })),
+  };
+}
+
+export async function schedulePost(workspaceId: string, postId: string, actor: Actor, scheduledAt: string) {
+  requireScope(actor, "schedule");
+  const post = await getPost(workspaceId, postId);
+  const blocking = await prisma.approval.findFirst({
+    where: { postId, status: "PENDING", required: true, contentHash: post.contentHash },
+  });
+  if (blocking) {
+    throw new DomainError("APPROVAL_REQUIRED", "This exact draft is still waiting for approval.", 409);
+  }
+  await ensureTargets(post);
+  const when = new Date(scheduledAt);
+  await prisma.post.update({ where: { id: postId }, data: { scheduledAt: when, status: "SCHEDULED" } });
+  await audit({ workspaceId, actor, action: "post.scheduled", targetType: "post", targetId: postId, metadata: { scheduledAt } });
+  return getPost(workspaceId, postId);
+}
+
+async function ensureTargets(post: { id: string; accountIds: string[]; brandId: string }) {
+  const accounts = await prisma.socialAccount.findMany({ where: { id: { in: post.accountIds }, brandId: post.brandId } });
+  for (const account of accounts) {
+    const existing = await prisma.postTarget.findFirst({ where: { postId: post.id, accountId: account.id } });
+    if (existing) continue;
+    await prisma.postTarget.create({
+      data: {
+        id: id("tgt"),
+        postId: post.id,
+        accountId: account.id,
+        provider: account.provider,
+        status: "PENDING",
+        idempotencyKey: id("idem"),
+      },
+    });
+  }
+}
+
+export async function listApprovals(workspaceId: string, status?: string) {
+  return prisma.approval.findMany({
+    where: { workspaceId, status: status || undefined },
+    include: { post: { include: { variants: true, brand: true } }, message: { include: { thread: true } } },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+  });
+}
+
+export async function decideApproval(input: {
+  workspaceId: string;
+  approvalId: string;
+  actor: Actor;
+  decision: "approve" | "reject";
+  scheduledAt?: string | null;
+}) {
+  if (input.actor.type === "user") {
+    if (!input.actor.role || !canDecideApproval(input.actor.role as Role)) {
+      throw new DomainError("FORBIDDEN", "Your role cannot decide approvals.", 403);
+    }
+  }
+  const approval = await prisma.approval.findFirst({
+    where: { id: input.approvalId, workspaceId: input.workspaceId },
+    include: { post: true, message: true },
+  });
+  if (!approval) throw new DomainError("NOT_FOUND", "Approval not found.", 404);
+  if (approval.status !== "PENDING") throw new DomainError("CONFLICT", `This approval is already ${approval.status.toLowerCase()}.`, 409);
+  if (approval.kind === "POST" && approval.post) {
+    if (approval.contentHash !== approval.post.contentHash) {
+      await prisma.approval.update({
+        where: { id: approval.id },
+        data: { status: "INVALIDATED", note: "The draft changed after this approval was requested." },
+      });
+      throw new DomainError("STALE_APPROVAL", "This draft changed after it was submitted. Approve the new version.", 409);
+    }
+  }
+  if (approval.kind === "REPLY" && approval.message && approval.contentHash !== sha256(approval.message.body)) {
+    await prisma.approval.update({ where: { id: approval.id }, data: { status: "INVALIDATED" } });
+    throw new DomainError("STALE_APPROVAL", "The reply changed after it was submitted.", 409);
+  }
+  if (input.decision === "approve" && approval.kind === "POST") {
+    const when = input.scheduledAt ?? approval.post?.scheduledAt?.toISOString() ?? "";
+    if (!when) {
+      throw new DomainError("VALIDATION", "Add a time, then approve. Changing the time does not change the approved text.");
+    }
+  }
+  const acting =
+    input.actor.role === "CLIENT" || input.actor.type === "client_link"
+      ? { ...input.actor, scopes: [...new Set([...input.actor.scopes, "schedule", "reply"])] }
+      : input.actor;
+  if (input.decision === "reject") {
+    await prisma.approval.update({
+      where: { id: approval.id },
+      data: { status: "REJECTED",     decidedBy: acting.id, decidedAt: new Date() },
+    });
+    if (approval.postId) await prisma.post.update({ where: { id: approval.postId }, data: { status: "DRAFT" } });
+    await audit({ workspaceId: input.workspaceId, actor: acting, action: "approval.rejected", targetType: "approval", targetId: approval.id });
+    return prisma.approval.findUniqueOrThrow({ where: { id: approval.id } });
+  }
+  await prisma.approval.update({
+    where: { id: approval.id },
+    data: { status: "APPROVED", decidedBy: acting.id, decidedAt: new Date() },
+  });
+  if (approval.kind === "POST" && approval.post) {
+    const when = input.scheduledAt ?? approval.post.scheduledAt?.toISOString() ?? "";
+    requireScope(acting, "schedule");
+    await ensureTargets(approval.post);
+    await prisma.post.update({
+      where: { id: approval.post.id },
+      data: { status: "SCHEDULED", scheduledAt: new Date(when) },
+    });
+  }
+  if (approval.kind === "REPLY" && approval.messageId) {
+    await sendReply(input.workspaceId, approval.messageId, acting);
+  }
+  await audit({
+    workspaceId: input.workspaceId,
+    actor: acting,
+    action: "approval.approved",
+    targetType: "approval",
+    targetId: approval.id,
+    metadata: { hash: approval.contentHash },
+  });
+  return prisma.approval.findUniqueOrThrow({ where: { id: approval.id } });
+}
+
+export async function createClientLink(workspaceId: string, postId: string, actor: Actor, label = "Client") {
+  requireScope(actor, "draft");
+  const post = await getPost(workspaceId, postId);
+  const token = randomToken(24);
+  const link = await prisma.approvalLink.create({
+    data: {
+      id: id("lnk"),
+      workspaceId,
+      postId: post.id,
+      tokenHash: sha256(token),
+      label,
+      expiresAt: new Date(Date.now() + 14 * 86400000),
+    },
+  });
+  await audit({ workspaceId, actor, action: "approval.link_created", targetType: "approval_link", targetId: link.id });
+  return { token, expiresAt: link.expiresAt, path: `/review/${token}` };
+}
+
+export async function readPublicApproval(token: string) {
+  const link = await prisma.approvalLink.findUnique({
+    where: { tokenHash: sha256(token) },
+    include: { post: { include: { variants: true, media: true, brand: true, approvals: { orderBy: { createdAt: "desc" }, take: 3 } } } },
+  });
+  if (!link || link.expiresAt.getTime() < Date.now()) throw new DomainError("NOT_FOUND", "This approval link is missing or expired.", 404);
+  const pending = link.post.approvals.find((item) => item.status === "PENDING") ?? link.post.approvals[0];
+  const stale = pending ? pending.contentHash !== link.post.contentHash : false;
+  return {
+    label: link.label,
+    brand: link.post.brand.name,
+    post: {
+      id: link.post.id,
+      title: link.post.title,
+      body: link.post.body,
+      hash: link.post.contentHash,
+      variants: link.post.variants,
+      scheduledAt: link.post.scheduledAt,
+      status: link.post.status,
+    },
+    approval: pending ? { id: pending.id, status: pending.status, hash: pending.contentHash, stale } : null,
+    product: product.name,
+  };
+}
+
+export async function decidePublicApproval(token: string, decision: "approve" | "reject") {
+  const view = await readPublicApproval(token);
+  if (!view.approval || view.approval.status !== "PENDING") {
+    throw new DomainError("CONFLICT", "There is no pending approval on this draft.", 409);
+  }
+  if (view.approval.stale) throw new DomainError("STALE_APPROVAL", "The draft changed after this link was sent.", 409);
+  const link = await prisma.approvalLink.findUniqueOrThrow({ where: { tokenHash: sha256(token) } });
+  return decideApproval({
+    workspaceId: link.workspaceId,
+    approvalId: view.approval.id,
+    actor: { type: "client_link", id: link.id, scopes: ["read", "schedule"], role: "CLIENT" },
+    decision,
+    scheduledAt: view.post.scheduledAt ? new Date(view.post.scheduledAt).toISOString() : undefined,
+  });
+}
+
+export async function listInbox(workspaceId: string, brandId?: string) {
+  return prisma.inboxThread.findMany({
+    where: { brand: { workspaceId, ...(brandId ? { id: brandId } : {}) } },
+    include: { messages: { orderBy: { createdAt: "asc" } }, account: true },
+    orderBy: { updatedAt: "desc" },
+  });
+}
+
+export async function addReplyDraft(input: {
+  workspaceId: string;
+  actor: Actor;
+  threadId: string;
+  body: string;
+  agentRunId?: string;
+  queue: boolean;
+}) {
+  requireScope(input.actor, "reply");
+  const thread = await prisma.inboxThread.findFirst({
+    where: { id: input.threadId, brand: { workspaceId: input.workspaceId } },
+  });
+  if (!thread) throw new DomainError("NOT_FOUND", "Thread not found.", 404);
+  const message = await prisma.inboxMessage.create({
+    data: {
+      id: id("msg"),
+      threadId: thread.id,
+      direction: "OUTBOUND",
+      body: input.body,
+      status: "DRAFT",
+      agentRunId: input.agentRunId ?? "",
+    },
+  });
+  let approvalId = "";
+  if (input.queue) {
+    const approval = await prisma.approval.create({
+      data: {
+        id: id("apr"),
+        workspaceId: input.workspaceId,
+        brandId: thread.brandId,
+        kind: "REPLY",
+        status: "PENDING",
+        required: true,
+        messageId: message.id,
+        contentHash: sha256(input.body),
+        snapshot: { body: input.body, threadId: thread.id },
+        requestedBy: input.actor.id,
+        agentRunId: input.agentRunId ?? "",
+      },
+    });
+    approvalId = approval.id;
+    await enqueueWebhook(input.workspaceId, "inbox.reply_drafted", { threadId: thread.id, messageId: message.id });
+  }
+  await audit({
+    workspaceId: input.workspaceId,
+    actor: input.actor,
+    action: "inbox.drafted",
+    targetType: "inbox_message",
+    targetId: message.id,
+  });
+  return { message, approvalId };
+}
+
+export async function sendReply(workspaceId: string, messageId: string, actor: Actor) {
+  if (actor.type !== "client_link" && actor.role !== "CLIENT") requireScope(actor, "reply");
+  const message = await prisma.inboxMessage.findFirst({
+    where: { id: messageId, thread: { brand: { workspaceId } } },
+    include: { thread: { include: { account: true, brand: true } } },
+  });
+  if (!message) throw new DomainError("NOT_FOUND", "Reply not found.", 404);
+  if (message.status === "SENT") return message;
+  const account = message.thread.account;
+  if (!account || account.isDemo) {
+    const sent = await prisma.inboxMessage.update({ where: { id: message.id }, data: { status: "SENT" } });
+    await prisma.inboxThread.update({ where: { id: message.threadId }, data: { status: "PENDING" } });
+    await audit({ workspaceId, actor, action: "inbox.sent", targetType: "inbox_message", targetId: message.id, metadata: { demo: true } });
+    return sent;
+  }
+  if (account.provider === "mastodon" && message.thread.externalId) {
+    const credentials = decryptJson(account.credentialsEnc);
+    const base = (credentials.instanceUrl ?? "").replace(/\/$/, "");
+    await exchange({
+      fetchImpl: fetch,
+      providerLabel: "Mastodon",
+      url: `${base}/api/v1/statuses`,
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${credentials.accessToken}`,
+        "content-type": "application/json",
+        "idempotency-key": message.id,
+      },
+      body: JSON.stringify({ status: message.body, in_reply_to_id: message.thread.externalId, visibility: "public" }),
+    });
+    const sent = await prisma.inboxMessage.update({ where: { id: message.id }, data: { status: "SENT" } });
+    await audit({ workspaceId, actor, action: "inbox.sent", targetType: "inbox_message", targetId: message.id, metadata: { provider: "mastodon" } });
+    return sent;
+  }
+  throw new DomainError(
+    "STUB",
+    `${providerSpec(account.provider)?.label ?? account.provider} replies are not sent by this version. The draft stays in the queue. Bluesky replies need a parent cid we do not store yet.`,
+    422,
+  );
+}
+
+export async function findOpenSlot(brandId: string, from = new Date()) {
+  const brand = await prisma.brand.findUniqueOrThrow({ where: { id: brandId } });
+  const posts = await prisma.post.findMany({
+    where: { brandId, scheduledAt: { gte: from } },
+    select: { scheduledAt: true },
+  });
+  const taken = new Set(posts.map((post) => post.scheduledAt?.toISOString()));
+  const hours = brand.bestHours.length ? brand.bestHours : [9, 15];
+  for (let day = 0; day < 21; day += 1) {
+    for (const hour of hours) {
+      const slot = new Date(from.getTime());
+      slot.setUTCDate(slot.getUTCDate() + day);
+      slot.setUTCHours(hour, 0, 0, 0);
+      if (slot.getTime() <= from.getTime()) continue;
+      if (!taken.has(slot.toISOString())) return slot;
+    }
+  }
+  return new Date(from.getTime() + 86400000);
+}
+
+export async function saveMedia(input: { workspaceId: string; filename: string; mime: string; bytes: Buffer; alt?: string }) {
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const dir = join(process.env.DATA_DIR || "./data", "media");
+  await mkdir(dir, { recursive: true });
+  const mediaId = id("med");
+  const safe = input.filename.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+  const path = join(dir, `${mediaId}-${safe}`);
+  await writeFile(path, input.bytes);
+  return prisma.mediaAsset.create({
+    data: {
+      id: mediaId,
+      workspaceId: input.workspaceId,
+      filename: input.filename,
+      mime: input.mime,
+      path,
+      alt: input.alt ?? "",
+      size: input.bytes.length,
+    },
+  });
+}
+
+export async function analyticsOverview(workspaceId: string, brandId: string, from: Date, to: Date) {
+  const brand = await requireBrand(workspaceId, brandId);
+  const accounts = brand.accounts;
+  const snapshots = await prisma.metricSnapshot.findMany({
+    where: { accountId: { in: accounts.map((account) => account.id) }, capturedAt: { gte: from, lte: to } },
+    orderBy: { capturedAt: "asc" },
+  });
+  const byDay = new Map<string, { day: string; impressions: number; engagements: number }>();
+  let impressions = 0;
+  let engagements = 0;
+  const followers = new Map<string, { first: number; last: number }>();
+  const postScore = new Map<string, number>();
+  for (const row of snapshots) {
+    const day = row.capturedAt.toISOString().slice(0, 10);
+    const engagement = row.likes + row.comments + row.shares + row.saves;
+    const bucket = byDay.get(day) ?? { day, impressions: 0, engagements: 0 };
+    bucket.impressions += row.impressions;
+    bucket.engagements += engagement;
+    byDay.set(day, bucket);
+    impressions += row.impressions;
+    engagements += engagement;
+    if (!row.postTargetId) {
+      const follower = followers.get(row.accountId) ?? { first: row.followers, last: row.followers };
+      follower.last = row.followers;
+      followers.set(row.accountId, follower);
+    } else {
+      postScore.set(row.postTargetId, (postScore.get(row.postTargetId) ?? 0) + engagement);
+    }
+  }
+  const ranked = [...postScore.entries()].sort((a, b) => b[1] - a[1]);
+  const topIds = ranked.slice(0, 5).map(([targetId]) => targetId);
+  const targets = await prisma.postTarget.findMany({
+    where: { id: { in: topIds } },
+    include: { post: true },
+  });
+  const scores = ranked.map(([id]) => postScore.get(id) ?? 0).filter((score) => score > 0);
+  const median = scores.length ? scores.slice().sort((a, b) => a - b)[Math.floor(scores.length / 2)] ?? 0 : 0;
+  const followerDelta = [...followers.values()].reduce((sum, item) => sum + (item.last - item.first), 0);
+  const top = ranked[0];
+  const topTarget = targets.find((target) => target.id === top?.[0]);
+  return {
+    impressions,
+    engagements,
+    followerDelta,
+    series: [...byDay.values()],
+    median,
+    topTitle: topTarget?.post.title || topTarget?.post.body.slice(0, 80) || "No posts in this window",
+    topEngagement: top?.[1] ?? 0,
+    topPosts: ranked.slice(0, 5).map(([targetId, score]) => {
+      const target = targets.find((item) => item.id === targetId);
+      return {
+        targetId,
+        score,
+        title: target?.post.title || target?.post.body.slice(0, 80) || "Post",
+        permalink: target?.permalink ?? "",
+        provider: target?.provider ?? "",
+      };
+    }),
+  };
+}
+
+export function analyticsCsv(overview: Awaited<ReturnType<typeof analyticsOverview>>, brandName: string): string {
+  const lines = [
+    "section,key,value",
+    `summary,brand,${csv(brandName)}`,
+    `summary,impressions,${overview.impressions}`,
+    `summary,engagements,${overview.engagements}`,
+    `summary,follower_delta,${overview.followerDelta}`,
+    ...overview.series.map((row) => `day,${row.day},${row.engagements}`),
+    ...overview.topPosts.map((post) => `post,${csv(post.title)},${post.score}`),
+  ];
+  return lines.join("\n");
+}
+
+function csv(value: string): string {
+  return `"${value.replace(/"/g, '""')}"`;
+}
+
+export function analyticsPdf(overview: Awaited<ReturnType<typeof analyticsOverview>>, brandName: string): Buffer {
+  return simplePdf([
+    `${product.name} report`,
+    brandName,
+    `Impressions ${overview.impressions}`,
+    `Engagements ${overview.engagements}`,
+    `Follower change ${overview.followerDelta}`,
+    `Top post: ${overview.topTitle}`,
+    `Top engagement ${overview.topEngagement} vs median ${overview.median}`,
+    "Daily engagements",
+    ...overview.series.map((row) => `${row.day}  ${row.engagements}`),
+  ]);
+}
+
+export async function updateGuardrail(
+  workspaceId: string,
+  actor: Actor,
+  patch: Partial<{ bannedTopics: string[]; maxPostsPerDay: number; maxRepliesPerHour: number; dailyBudgetCents: number; quietHoursStart: number; quietHoursEnd: number }>,
+) {
+  if (actor.type === "user" && !canManageWorkspace((actor.role ?? "VIEWER") as Role)) {
+    throw new DomainError("FORBIDDEN", "Only an owner or admin can edit guardrails.", 403);
+  }
+  const row = await prisma.guardrail.upsert({
+    where: { workspaceId },
+    update: patch,
+    create: {
+      id: id("grd"),
+      workspaceId,
+      bannedTopics: patch.bannedTopics ?? [],
+      maxPostsPerDay: patch.maxPostsPerDay ?? 12,
+      maxRepliesPerHour: patch.maxRepliesPerHour ?? 20,
+      dailyBudgetCents: patch.dailyBudgetCents ?? 500,
+      quietHoursStart: patch.quietHoursStart ?? 21,
+      quietHoursEnd: patch.quietHoursEnd ?? 7,
+    },
+  });
+  await audit({ workspaceId, actor, action: "guardrail.updated", targetType: "guardrail", targetId: row.id });
+  return row;
+}
+
+export async function updateLlm(
+  workspaceId: string,
+  actor: Actor,
+  input: { provider: string; model?: string; baseUrl?: string; apiKey?: string },
+) {
+  if (actor.type === "user" && !canManageWorkspace((actor.role ?? "VIEWER") as Role)) {
+    throw new DomainError("FORBIDDEN", "Only an owner or admin can change the model.", 403);
+  }
+  const existing = await prisma.llmConfig.findUnique({ where: { workspaceId } });
+  const apiKeyEnc = input.apiKey ? encryptString(input.apiKey) : existing?.apiKeyEnc;
+  const row = await prisma.llmConfig.upsert({
+    where: { workspaceId },
+    update: {
+      provider: input.provider,
+      model: input.model ?? "",
+      baseUrl: input.baseUrl ?? "",
+      apiKeyEnc: apiKeyEnc ?? "",
+    },
+    create: {
+      id: id("llm"),
+      workspaceId,
+      provider: input.provider,
+      model: input.model ?? "",
+      baseUrl: input.baseUrl ?? "",
+      apiKeyEnc: apiKeyEnc ?? "",
+    },
+  });
+  await audit({ workspaceId, actor, action: "llm.updated", targetType: "llm", targetId: row.id, metadata: { provider: input.provider } });
+  return { provider: row.provider, model: row.model, baseUrl: row.baseUrl, hasKey: Boolean(row.apiKeyEnc) };
+}
+
+export async function createApiKey(workspaceId: string, actor: Actor, name: string, scopes: Scope[]) {
+  if (actor.type !== "user") throw new DomainError("FORBIDDEN", "API keys are created by a signed-in person.", 403);
+  if (!canManageWorkspace((actor.role ?? "VIEWER") as Role)) {
+    throw new DomainError("FORBIDDEN", "Only an owner or admin can create keys.", 403);
+  }
+  const secret = `nr_${randomToken(24)}`;
+  const row = await prisma.apiKey.create({
+    data: {
+      id: id("key"),
+      workspaceId,
+      userId: actor.id,
+      name,
+      prefix: secret.slice(0, 10),
+      hash: sha256(secret),
+      scopes,
+    },
+  });
+  await audit({ workspaceId, actor, action: "api_key.created", targetType: "api_key", targetId: row.id, metadata: { scopes } });
+  return { id: row.id, token: secret, prefix: row.prefix, scopes };
+}
+
+export async function listApiKeys(workspaceId: string) {
+  return prisma.apiKey.findMany({
+    where: { workspaceId, revokedAt: null },
+    select: { id: true, name: true, prefix: true, scopes: true, lastUsedAt: true, createdAt: true },
+  });
+}
+
+export async function revokeApiKey(workspaceId: string, keyId: string, actor: Actor) {
+  await prisma.apiKey.updateMany({ where: { id: keyId, workspaceId }, data: { revokedAt: new Date() } });
+  await audit({ workspaceId, actor, action: "api_key.revoked", targetType: "api_key", targetId: keyId });
+}
+
+export async function createWebhook(workspaceId: string, actor: Actor, url: string, events: string[]) {
+  if (actor.type === "user" && !canManageWorkspace((actor.role ?? "VIEWER") as Role)) {
+    throw new DomainError("FORBIDDEN", "Only an owner or admin can add webhooks.", 403);
+  }
+  const secret = randomToken(24);
+  const row = await prisma.webhookEndpoint.create({
+    data: {
+      id: id("wh"),
+      workspaceId,
+      url,
+      events,
+      secretEnc: encryptString(secret),
+    },
+  });
+  await audit({ workspaceId, actor, action: "webhook.created", targetType: "webhook", targetId: row.id });
+  return { id: row.id, secret, url, events };
+}
+
+export async function listWebhooks(workspaceId: string) {
+  return prisma.webhookEndpoint.findMany({
+    where: { workspaceId },
+    select: { id: true, url: true, events: true, enabled: true, createdAt: true },
+  });
+}
+
+export { postInclude };
