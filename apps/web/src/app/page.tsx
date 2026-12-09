@@ -5,7 +5,7 @@ const features = [
   ["Approve the exact text", "An approval is stored against the draft hash. Edit the text and that approval no longer counts."],
   ["Published means a public link", "A post is marked live only after the network returns a permalink. A retry looks first, or it stops."],
   ["Your model, or none", "The desk runs with a built-in demo model, or OpenAI-compatible, Anthropic, xAI, or Ollama."],
-  ["Accounts you connect", "Bluesky, Mastodon, X, and LinkedIn use credentials you supply. Other networks say they are not connected yet."],
+  ["Accounts you connect", "Bluesky, Mastodon, X, LinkedIn, Threads, Instagram, Facebook, YouTube, TikTok, Pinterest, and Google Business. You supply the app credentials."],
   ["MCP, API, and CLI", "The same desk is a REST API, a POST /mcp server, and a postnewsroom command."],
   ["AGPL-3.0", "Self-host it. If you change it and offer it over a network, you share the source with those users."],
 ];
