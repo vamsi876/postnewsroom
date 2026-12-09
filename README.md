@@ -38,8 +38,8 @@
 | Where it runs | Your Node process, Postgres, and Redis |
 | Published | Only after the adapter stores a public permalink |
 | Approval | Bound to the draft hash. An edit invalidates it |
-| Live network adapters | Bluesky, Mastodon, X, LinkedIn, with credentials you supply |
-| Other networks | A practice account, or a stub that says it did not post |
+| Live network adapters | Bluesky, Mastodon, X (text), LinkedIn (text, image, video), Threads, Instagram, Facebook Pages, YouTube and Shorts, TikTok, Pinterest images, Google Business. You supply the app credentials |
+| Practice accounts | Every network can also publish inside this server, with a demo.social link |
 | Model | Built-in demo, or OpenAI-compatible, Anthropic, xAI, or Ollama |
 | Interfaces | REST (`/docs`), MCP (`POST /mcp`), and the `postnewsroom` CLI |
 | Tokens at rest | AES-256-GCM. API keys and sessions are SHA-256 hashes |
@@ -89,7 +89,7 @@ MCP is `POST /mcp` with `Authorization: Bearer nr_…`. The tool list includes `
 
 ## Not in this edition
 
-Link-in-bio, ads, a live competitor feed, and live adapters for Instagram, Facebook, TikTok, YouTube, Pinterest, Threads, and Google Business. Those networks are listed as stubs. See [docs/ROADMAP.md](docs/ROADMAP.md).
+Link-in-bio, ads, a live competitor feed, X image upload, and Pinterest video. See [docs/ROADMAP.md](docs/ROADMAP.md). Network setup is in [docs/networks](docs/networks/).
 
 ## Docs
 

@@ -75,4 +75,4 @@ Trustpilot’s own summary also praises fast support. The pattern is inconsisten
 7. MCP (with direct media upload), REST, CLI, and webhooks ship in the open-source edition. So do approvals, roles, and client links.
 8. Bring your own model: OpenAI-compatible, Anthropic, xAI, Ollama, or the built-in demo model.
 
-Networks with real adapters in v0.1: Bluesky, Mastodon, X, LinkedIn, using credentials the user supplies. Other Metricool networks are demo-able and otherwise stubbed in the UI on purpose.
+Live adapters call the official APIs with credentials the operator supplies from an app they own. Practice accounts never leave the server.

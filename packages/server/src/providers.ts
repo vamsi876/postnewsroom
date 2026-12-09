@@ -8,14 +8,23 @@ import {
   type ProviderId,
 } from "@postnewsroom/shared";
 import { ProviderRequestError } from "./errors";
-import { EgressError, safeFetch } from "./egress";
+import { exchange } from "./exchange";
+import { safeFetch, EgressError } from "./egress";
 import { blueskyRkey } from "./ids";
 import { oauth1Header } from "./oauth1";
 import { redisClient } from "./redis";
+import { facebookAdapter, instagramAdapter, threadsAdapter } from "./networks/meta";
+import { linkedInContent } from "./networks/linkedin";
+import { youtubeAdapter } from "./networks/youtube";
+import { tiktokAdapter } from "./networks/tiktok";
+import { pinterestAdapter } from "./networks/pinterest";
+import { googleBusinessAdapter } from "./networks/google-business";
+
+export { exchange } from "./exchange";
 
 export type CredentialMap = Record<string, string>;
 
-export type MediaFile = { bytes: Buffer; mime: string; alt: string };
+export type MediaFile = { bytes: Buffer; mime: string; alt: string; storedPath?: string };
 
 export type PublishContext = {
   text: string;
@@ -47,76 +56,6 @@ export interface ProviderAdapter {
   findExisting(ctx: PublishContext): Promise<LivePost | null>;
   create(ctx: PublishContext): Promise<{ externalId: string; permalink?: string }>;
   confirmLive(ctx: PublishContext & { externalId: string }): Promise<LivePost>;
-}
-
-type Exchange = {
-  status: number;
-  text: string;
-  json: unknown;
-  headers: Headers;
-};
-
-export async function exchange(options: {
-  fetchImpl: typeof fetch;
-  providerLabel: string;
-  url: string;
-  method: string;
-  headers?: Record<string, string>;
-  body?: string | Buffer;
-  tolerate?: number[];
-}): Promise<Exchange> {
-  let response: Response;
-  try {
-    const body = options.body;
-    response = await safeFetch(
-      options.fetchImpl,
-      options.url,
-      {
-        method: options.method,
-        headers: options.headers,
-        body: typeof body === "string" || body === undefined ? body : new Uint8Array(body),
-        signal: AbortSignal.timeout(25_000),
-      },
-      "provider",
-    );
-  } catch (error) {
-    if (error instanceof EgressError) {
-      throw new ProviderRequestError({
-        code: "SSRF",
-        reason: "That network address is not public, so nothing was sent.",
-        fix: "Use the official host for this network. Private and link-local addresses are refused.",
-        retry: "terminal",
-        reachedNetwork: false,
-      });
-    }
-    throw new ProviderRequestError(explainNetworkDown(options.providerLabel));
-  }
-  const text = await response.text();
-  let json: unknown = null;
-  if (text) {
-    try {
-      json = JSON.parse(text);
-    } catch {
-      json = null;
-    }
-  }
-  const tolerated = options.tolerate ?? [];
-  if (response.status >= 400 && !tolerated.includes(response.status)) {
-    const detail = detailFrom(json, text);
-    throw new ProviderRequestError(
-      explainHttpFailure({ providerLabel: options.providerLabel, status: response.status, detail }),
-    );
-  }
-  return { status: response.status, text, json, headers: response.headers };
-}
-
-function detailFrom(json: unknown, text: string): string {
-  if (json && typeof json === "object") {
-    const record = json as Record<string, unknown>;
-    const message = record.message ?? record.error_description ?? record.error ?? record.detail;
-    if (typeof message === "string") return message;
-  }
-  return text.slice(0, 300);
 }
 
 function label(provider: string): string {
@@ -584,16 +523,17 @@ export const linkedinAdapter: ProviderAdapter = {
     return null;
   },
   async create(ctx) {
-    if (ctx.media.length) {
+    const author = ctx.credentials.authorUrn || ctx.credentials.externalId;
+    if (!author) {
       throw new ProviderRequestError({
-        code: "MEDIA_STUB",
-        reason: "LinkedIn image upload is not in this version, so the post was not sent.",
-        fix: "Publish the text, or attach the image on Bluesky or Mastodon.",
+        code: "AUTH",
+        reason: "LinkedIn needs the author URN, so nothing was sent.",
+        fix: "Reconnect LinkedIn and paste the person or organization URN.",
         retry: "terminal",
         reachedNetwork: false,
       });
     }
-    const author = ctx.credentials.authorUrn || ctx.credentials.externalId;
+    const content = await linkedInContent(ctx, author);
     const result = await exchange({
       fetchImpl: ctx.fetchImpl,
       providerLabel: "LinkedIn",
@@ -616,6 +556,7 @@ export const linkedinAdapter: ProviderAdapter = {
         },
         lifecycleState: "PUBLISHED",
         isReshareDisabledByAuthor: false,
+        ...(content ? { content } : {}),
       }),
     });
     const urn = result.headers.get("x-restli-id") ?? "";
@@ -646,18 +587,18 @@ export const linkedinAdapter: ProviderAdapter = {
   },
 };
 
-const stubs = Object.fromEntries(
-  (["instagram", "facebook", "tiktok", "youtube", "pinterest", "threads", "google_business"] as ProviderId[]).map(
-    (provider) => [provider, stubAdapter(provider)],
-  ),
-) as Record<string, ProviderAdapter>;
-
 const real: Record<string, ProviderAdapter> = {
   bluesky: blueskyAdapter,
   mastodon: mastodonAdapter,
   x: xAdapter,
   linkedin: linkedinAdapter,
-  ...stubs,
+  instagram: instagramAdapter,
+  facebook: facebookAdapter,
+  tiktok: tiktokAdapter,
+  youtube: youtubeAdapter,
+  pinterest: pinterestAdapter,
+  threads: threadsAdapter,
+  google_business: googleBusinessAdapter,
 };
 
 export function adapterFor(provider: string, isDemo: boolean): ProviderAdapter {
@@ -670,8 +611,9 @@ export async function readMediaFiles(
 ): Promise<MediaFile[]> {
   const files: MediaFile[] = [];
   for (const row of rows) {
-    const bytes = await readFile(assertInsideMediaRoot(row.path));
-    files.push({ bytes, mime: row.mime, alt: row.alt });
+    const storedPath = assertInsideMediaRoot(row.path);
+    const bytes = await readFile(storedPath);
+    files.push({ bytes, mime: row.mime, alt: row.alt, storedPath });
   }
   return files;
 }

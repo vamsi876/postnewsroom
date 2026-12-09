@@ -6,7 +6,7 @@ PostNewsroom is the open-source, AI-agent-first alternative to Metricool: a news
 
 - Docker Compose, workspaces, brands, roles (owner, admin, editor, analyst, client, viewer).
 - Composer, per-network limits and previews, media upload, calendar with drag-to-reschedule.
-- Verified publishing for Bluesky and Mastodon (full), X and LinkedIn (official APIs, text). Demo wires for every network.
+- Verified publishing for Bluesky, Mastodon, X (text), LinkedIn (text, images, video), Threads, Instagram, Facebook Pages, YouTube including Shorts, TikTok, Pinterest images, and Google Business Profile. Each live adapter uses credentials from an app you own. Demo wires remain for every network.
 - Idempotent retries, plain-language failures, wire health warnings to every admin.
 - Approval queue bound to a content hash, plus client links that do not need an account.
 - Agent desk: Editor, Planner, Writer, Copy desk, Inbox, Insights, Slot, Wire. Trend scout is a preview and always queued. Competitor watch is an honest stub.
@@ -17,7 +17,8 @@ PostNewsroom is the open-source, AI-agent-first alternative to Metricool: a news
 
 ## Next
 
-- Real adapters for Instagram, Facebook, TikTok, YouTube, Threads, Pinterest, Google Business, plus Mastodon-class networks people asked for (Telegram, Discord).
+- Mastodon-class networks people asked for (Telegram, Discord).
+- X image upload and Pinterest video.
 - Inbox coverage on every network that allows replies, including storing Bluesky parent cids.
 - External trend sources and competitor profiles, still behind the same approval rule.
 - Richer brand-voice memory and a Monday digest of the queue.
