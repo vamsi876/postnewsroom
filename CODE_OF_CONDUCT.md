@@ -8,7 +8,7 @@ We pledge to make participation in PostNewsroom a harassment-free experience for
 
 ## Standards
 
-Be kind in issues and reviews. Disagree about the product, not the person. No sexual language or imagery, no insults, no publishing of private information, and no harassment.
+Be kind in issues, pull requests, and discussions. Disagree about the product, not the person. No sexual language or imagery, no insults, no publishing of private information, and no harassment.
 
 ## Enforcement
 

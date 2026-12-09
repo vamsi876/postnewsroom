@@ -12,3 +12,4 @@
 
 - [ ] `pnpm test`
 - [ ] `pnpm lint` and `pnpm typecheck`
+- [ ] No tokens, passwords, or private URLs in the diff

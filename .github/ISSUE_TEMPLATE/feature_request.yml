@@ -16,3 +16,6 @@ body:
         - publishing
         - web
         - docs
+  - type: markdown
+    attributes:
+      value: Maintainers add the `good first issue` label when a newcomer can take it.
