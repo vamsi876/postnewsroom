@@ -5,13 +5,7 @@ import { providers } from "@postnewsroom/shared/client";
 import { api, ApiError } from "@/lib/api";
 import { useDesk } from "@/components/shell";
 import { EmptyState, ErrorLine, PageHead } from "@/components/ui";
-
-const fields: Record<string, string[]> = {
-  bluesky: ["identifier", "appPassword", "service"],
-  mastodon: ["instanceUrl", "accessToken"],
-  x: ["apiKey", "apiSecret", "accessToken", "accessSecret"],
-  linkedin: ["accessToken", "authorUrn"],
-};
+import { connectFields, connectHelp } from "@/lib/networks";
 
 export default function AccountsPage() {
   const { brandId, accounts, reloadAccounts, toast } = useDesk();
@@ -72,18 +66,20 @@ export default function AccountsPage() {
           <select value={provider} onChange={(event) => setProvider(event.target.value)}>
             {providers.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.label} {item.adapter === "stub" ? "(not available yet)" : ""}
+                {item.label}
               </option>
             ))}
           </select>
         </label>
-        {(fields[provider] ?? []).map((key) => (
-          <label key={key} className="field">
-            <span>{key}</span>
+        <p className="muted">{connectHelp[provider]}</p>
+        {(connectFields[provider] ?? []).map((field) => (
+          <label key={field.key} className="field">
+            <span>{field.label}</span>
             <input
-              type={/password|secret|token/i.test(key) ? "password" : "text"}
-              value={creds[key] ?? ""}
-              onChange={(event) => setCreds((current) => ({ ...current, [key]: event.target.value }))}
+              type={field.secret ? "password" : "text"}
+              value={creds[field.key] ?? ""}
+              autoComplete="off"
+              onChange={(event) => setCreds((current) => ({ ...current, [field.key]: event.target.value }))}
             />
           </label>
         ))}

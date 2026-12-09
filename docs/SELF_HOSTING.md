@@ -32,9 +32,10 @@ pnpm dev
 - Bluesky: handle and an app password. Never the main account password.
 - Mastodon: instance URL and a token with `write:statuses`.
 - X: your app’s API key and secret, plus a user access token and secret. Posting uses OAuth 1.0a against `https://api.x.com/2/tweets`.
-- LinkedIn: a member access token. The adapter posts to `https://api.linkedin.com/rest/posts`.
+- LinkedIn: a member access token with `w_member_social`. Text, images, and one video go to `https://api.linkedin.com/rest/posts`.
+- Threads, Instagram, Facebook, YouTube, TikTok, Pinterest, and Google Business use tokens from an app you own. Setup for each one is in [docs/networks](networks/).
 
-Instagram, Facebook, TikTok, YouTube, Pinterest, Threads, and Google Business can be added as demo wires. Their live adapters are stubs and will say so instead of pretending to post.
+Practice accounts still exist for every network. They never call the network. A live account is marked published only after the adapter stores a public link.
 
 ## CLI
 

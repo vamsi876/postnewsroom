@@ -31,13 +31,13 @@ export const providers: readonly ProviderSpec[] = [
   { id: "mastodon", label: "Mastodon", limit: 500, length: "codepoint", adapter: "ready", auth: "token" },
   { id: "x", label: "X", limit: 280, length: "codepoint", adapter: "ready", auth: "oauth1" },
   { id: "linkedin", label: "LinkedIn", limit: 3000, length: "codepoint", adapter: "ready", auth: "oauth2" },
-  { id: "instagram", label: "Instagram", limit: 2200, length: "codepoint", adapter: "stub", auth: "oauth2" },
-  { id: "facebook", label: "Facebook", limit: 5000, length: "codepoint", adapter: "stub", auth: "oauth2" },
-  { id: "tiktok", label: "TikTok", limit: 2200, length: "codepoint", adapter: "stub", auth: "oauth2" },
-  { id: "youtube", label: "YouTube", limit: 5000, length: "codepoint", adapter: "stub", auth: "oauth2" },
-  { id: "pinterest", label: "Pinterest", limit: 500, length: "codepoint", adapter: "stub", auth: "oauth2" },
-  { id: "threads", label: "Threads", limit: 500, length: "codepoint", adapter: "stub", auth: "oauth2" },
-  { id: "google_business", label: "Google Business", limit: 1500, length: "codepoint", adapter: "stub", auth: "oauth2" },
+  { id: "instagram", label: "Instagram", limit: 2200, length: "codepoint", adapter: "ready", auth: "oauth2" },
+  { id: "facebook", label: "Facebook", limit: 5000, length: "codepoint", adapter: "ready", auth: "oauth2" },
+  { id: "tiktok", label: "TikTok", limit: 2200, length: "codepoint", adapter: "ready", auth: "oauth2" },
+  { id: "youtube", label: "YouTube", limit: 5000, length: "codepoint", adapter: "ready", auth: "oauth2" },
+  { id: "pinterest", label: "Pinterest", limit: 500, length: "codepoint", adapter: "ready", auth: "oauth2" },
+  { id: "threads", label: "Threads", limit: 500, length: "codepoint", adapter: "ready", auth: "oauth2" },
+  { id: "google_business", label: "Google Business", limit: 1500, length: "codepoint", adapter: "ready", auth: "oauth2" },
 ] as const;
 
 export function providerSpec(id: string): ProviderSpec | undefined {

@@ -16,7 +16,7 @@ flowchart TB
   gov --> agents[Agent desk]
   gov --> pub[Publisher]
   agents --> llm[Demo, OpenAI-compatible, Anthropic, xAI, Ollama]
-  pub --> adapters[Bluesky, Mastodon, X, LinkedIn, stubs, demo]
+  pub --> adapters[Bluesky, Mastodon, X, LinkedIn, Meta, YouTube, TikTok, Pinterest, Google Business, demo]
   api --> pg[(Postgres)]
   pub --> pg
   worker[BullMQ worker] --> pub
@@ -59,4 +59,4 @@ Built-ins are code, not rows: Editor, Planner, Writer, Copy desk, Inbox, Insight
 
 ## What is stubbed
 
-Instagram, Facebook, TikTok, YouTube, Pinterest, Threads, and Google Business implement the adapter interface and refuse to send, with a sentence that says so. Demo accounts of those networks still run through the publisher so the queue can be rehearsed. X and LinkedIn do not upload images yet. Bluesky replies need a parent cid we do not store yet. Competitor numbers are not invented.
+X still does not upload images. Bluesky replies need a parent cid we do not store yet. Pinterest does not upload video. Competitor numbers are not invented. Networks that cannot be searched by our idempotency key stop in needs-attention if a create reached them and we never stored an id, so a retry cannot double-post. Instagram, Threads photos, TikTok photos, and Google Business photos need `APP_URL` to be a public https address because those APIs download the file.

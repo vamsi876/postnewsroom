@@ -9,6 +9,7 @@ export { simplePdf } from "./pdf";
 export { signWebhook, deliverPendingWebhooks } from "./webhooks";
 export { demoCreateCount, resetDemoLedger, clearDemoMemory, blueskyAdapter, demoAdapter } from "./providers";
 export { assertInsideMediaRoot, assertMediaBytes } from "./media";
+export { readMediaGrant } from "./media-grant";
 export { publishTarget, publishDue, retryTarget } from "./publish";
 export { runAgent, listRoster, saveCustomAgent, runDueAgents } from "./agents";
 export * from "./domain";

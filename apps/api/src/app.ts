@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { prisma } from "@postnewsroom/db";
@@ -36,6 +37,7 @@ import {
   csrfMatches,
   requireManager,
   readPublicApproval,
+  readMediaGrant,
   registerUser,
   retryTarget,
   revokeApiKey,
@@ -143,6 +145,7 @@ export const apiPaths = [
   "/v1/webhooks",
   "/v1/members",
   "/v1/public/approvals/:token",
+  "/v1/public/media/:token",
 ] as const;
 
 export function createApp() {
@@ -410,6 +413,18 @@ export function createApp() {
     );
   });
 
+  app.get("/v1/public/media/:token", async (c) => {
+    const grant = await readMediaGrant(c.req.param("token"));
+    if (!grant) return c.json({ error: { code: "NOT_FOUND", message: "This file link has expired." } }, 404);
+    const bytes = await readFile(assertInsideMediaRoot(grant.path));
+    const inline = grant.mime.startsWith("image/") || grant.mime.startsWith("video/");
+    return c.body(bytes, 200, {
+      "content-type": grant.mime,
+      "content-disposition": inline ? "inline" : "attachment",
+      "x-content-type-options": "nosniff",
+      "cache-control": "private, max-age=60",
+    });
+  });
   app.get("/v1/public/approvals/:token", async (c) => c.json(await readPublicApproval(parse(tokenSchema, c.req.param("token")))));
   app.post("/v1/public/approvals/:token", async (c) => {
     const body = await readBody(c, decisionSchema);

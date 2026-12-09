@@ -6,7 +6,6 @@ const later = [
   ["Link in bio", "Not in this version."],
   ["Hashtag tracker", "Not a network-wide tracker yet. Your own posts are in analytics."],
   ["Ads", "Organic only. Ads overview is later."],
-  ["Instagram, Facebook, TikTok, YouTube, Pinterest, Threads, Google Business", "The adapter interface exists. Publishing those networks for real is stubbed. Demo wires still exercise the queue."],
   ["Report templates", "CSV and a one-page PDF ship now. Flexible branded templates are later."],
 ];
 
