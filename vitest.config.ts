@@ -18,6 +18,7 @@ export default defineConfig({
       REDIS_URL: process.env.REDIS_URL ?? "redis://127.0.0.1:6379",
       DATA_DIR: "/tmp/postnewsroom-test-data",
       ALLOW_DEMO_ACCOUNTS: "true",
+      ALLOW_REGISTRATION: "true",
       APP_URL: "http://localhost:3000",
       NODE_ENV: "test",
     },

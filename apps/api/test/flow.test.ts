@@ -73,6 +73,18 @@ describe("newsroom flow", () => {
     brandId = brand.data.id;
   });
 
+  it("closes registration after the first account unless it is explicitly open", async () => {
+    const previous = process.env.ALLOW_REGISTRATION;
+    delete process.env.ALLOW_REGISTRATION;
+    const closed = await json("/v1/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ email: `late_${Date.now()}@example.com`, name: "Late Owner", password: "correct-horse" }),
+    });
+    if (previous === undefined) delete process.env.ALLOW_REGISTRATION;
+    else process.env.ALLOW_REGISTRATION = previous;
+    expect(closed.response.status).toBe(403);
+  });
+
   it("does not confirm that an email is already registered", async () => {
     const again = await json("/v1/auth/register", {
       method: "POST",

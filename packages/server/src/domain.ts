@@ -71,7 +71,7 @@ async function issueSession(userId: string) {
 
 export async function registerUser(input: { email: string; name: string; password: string }) {
   const email = input.email.trim().toLowerCase();
-  if (!registrationOpen()) throw new DomainError("FORBIDDEN", "Registration is turned off on this server.", 403);
+  if (!(await registrationOpen())) throw new DomainError("FORBIDDEN", "Registration is turned off on this server. Ask the owner for an invite.", 403);
   if (!email.includes("@")) throw new DomainError("VALIDATION", "Enter a real email.");
   if (input.password.length < 8) throw new DomainError("VALIDATION", "Use at least 8 characters.");
   const passwordHash = await bcrypt.hash(input.password, 10);
@@ -225,8 +225,11 @@ export function requireManager(actor: Actor): void {
   }
 }
 
-export function registrationOpen(): boolean {
-  return process.env.ALLOW_REGISTRATION !== "false";
+export async function registrationOpen(): Promise<boolean> {
+  if (process.env.ALLOW_REGISTRATION === "true") return true;
+  if (process.env.ALLOW_REGISTRATION === "false") return false;
+  const owners = await prisma.user.count();
+  return owners === 0;
 }
 
 async function requireBrand(workspaceId: string, brandId: string) {

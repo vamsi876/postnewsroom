@@ -49,10 +49,24 @@ Design system built on Material Design 3. The logo, palette, and mascots are ori
 ## Quick start
 
 ```bash
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 docker compose up
 ```
 
-Open http://localhost:3000 and choose **Open the demo desk**. The seeded sign-in is `ava@northwind.studio` / `pilot-demo` while `ALLOW_DEMO_LOGIN` and `SEED_DEMO` are on. Compose binds the ports to `127.0.0.1` and writes an encryption key into the media volume. Turn the demo flags off before anything but your own machine can reach it.
+Register the first account. That person is the owner, and registration then closes. Demo sign-in is off.
+
+Local demo, with the seeded desk:
+
+```bash
+POSTGRES_PASSWORD=postnewsroom docker compose -f docker-compose.yml -f docker-compose.demo.yml up
+```
+
+Open http://localhost:3000 and choose **Open the demo desk**. The seeded sign-in is `ava@northwind.studio` / `pilot-demo` while the demo flags are on. Compose binds the ports to `127.0.0.1`.
+
+Images: `ghcr.io/vamsi876/postnewsroom` (`linux/amd64` and `linux/arm64`). One-click notes: [docs/DEPLOY.md](docs/DEPLOY.md).
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/vamsi876/postnewsroom)
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/github?repo=vamsi876/postnewsroom)
 
 Without Docker: Node 22, Postgres 16, Redis 7.
 
