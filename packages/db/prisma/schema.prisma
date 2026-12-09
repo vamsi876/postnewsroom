@@ -17,6 +17,7 @@ model User {
   sessions     Session[]
   apiKeys      ApiKey[]
   notifications Notification[]
+  postShares   PostShare[]
 }
 
 model Session {
@@ -45,6 +46,7 @@ model Workspace {
   notifications Notification[]
   approvalLinks ApprovalLink[]
   usage         UsageLedger[]
+  postShares    PostShare[]
 }
 
 model Membership {
@@ -135,6 +137,7 @@ model Post {
   targets     PostTarget[]
   approvals   Approval[]
   links       ApprovalLink[]
+  shares      PostShare[]
 
   @@unique([brandId, clientKey])
   @@index([brandId, scheduledAt])
@@ -265,10 +268,27 @@ model ApprovalLink {
   postId      String
   tokenHash   String    @unique
   label       String    @default("")
+  contentHash String    @default("")
   expiresAt   DateTime
   createdAt   DateTime  @default(now())
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   post        Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+}
+
+model PostShare {
+  id          String    @id
+  workspaceId String
+  postId      String
+  userId      String
+  contentHash String
+  expiresAt   DateTime
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  post        Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, userId])
+  @@index([workspaceId, userId])
 }
 
 model CustomAgent {

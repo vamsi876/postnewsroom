@@ -99,7 +99,7 @@ async function callTool(name: string, args: Record<string, unknown>, actor: Acto
     case "submit_for_approval":
       return submitPost(workspaceId, String(args.postId), actor);
     case "get_approval_status":
-      return listApprovals(workspaceId, stringArg(args.status));
+      return listApprovals(workspaceId, stringArg(args.status), actor);
     case "schedule_post":
       return schedulePost(workspaceId, String(args.postId), actor, String(args.scheduledAt));
     case "get_post_status": {

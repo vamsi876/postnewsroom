@@ -11,6 +11,7 @@ import { ProviderRequestError } from "./errors";
 import { EgressError, safeFetch } from "./egress";
 import { blueskyRkey } from "./ids";
 import { oauth1Header } from "./oauth1";
+import { redisClient } from "./redis";
 
 export type CredentialMap = Record<string, string>;
 
@@ -129,9 +130,51 @@ function demoUrl(provider: string, externalId: string): string {
 const demoCreated = new Set<string>();
 const demoCreates = new Map<string, number>();
 
-export function resetDemoLedger(): void {
+const demoKey = (idempotencyKey: string) => `demo:publish:${idempotencyKey}`;
+
+async function rememberDemo(idempotencyKey: string, externalId: string): Promise<"created" | "exists" | "local"> {
+  demoCreated.add(idempotencyKey);
+  const redis = redisClient();
+  if (!redis) return "local";
+  try {
+    if (redis.status === "wait") await redis.connect();
+    const set = await redis.set(demoKey(idempotencyKey), externalId, "EX", 7 * 24 * 60 * 60, "NX");
+    return set === "OK" ? "created" : "exists";
+  } catch {
+    return "local";
+  }
+}
+
+async function recallDemo(idempotencyKey: string): Promise<string | null> {
+  if (demoCreated.has(idempotencyKey)) return `demo_${idempotencyKey}`;
+  const redis = redisClient();
+  if (!redis) return null;
+  try {
+    if (redis.status === "wait") await redis.connect();
+    const value = await redis.get(demoKey(idempotencyKey));
+    if (value) demoCreated.add(idempotencyKey);
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+export function clearDemoMemory(): void {
+  demoCreated.clear();
+}
+
+export async function resetDemoLedger(): Promise<void> {
   demoCreated.clear();
   demoCreates.clear();
+  const redis = redisClient();
+  if (!redis) return;
+  try {
+    if (redis.status === "wait") await redis.connect();
+    const keys = await redis.keys("demo:publish:*");
+    if (keys.length) await redis.del(...keys);
+  } catch {
+    // A missing Redis still clears this process. The next publish falls back to memory.
+  }
 }
 
 export function demoCreateCount(idempotencyKey: string): number {
@@ -146,11 +189,18 @@ export const demoAdapter: ProviderAdapter = {
     return { externalId: `demo:${handle}`, handle, displayName: credentials.displayName || handle };
   },
   async findExisting(ctx) {
-    if (!demoCreated.has(ctx.idempotencyKey)) return null;
-    const externalId = `demo_${ctx.idempotencyKey}`;
+    const externalId = await recallDemo(ctx.idempotencyKey);
+    if (!externalId) return null;
     return { externalId, permalink: demoUrl(ctx.provider, externalId), live: !ctx.text.includes("[[unverified]]") };
   },
   async create(ctx) {
+    const externalId = `demo_${ctx.idempotencyKey}`;
+    if (!ctx.text.includes("[[fail]]")) {
+      const remembered = await rememberDemo(ctx.idempotencyKey, externalId);
+      if (remembered === "exists") {
+        return { externalId, permalink: ctx.text.includes("[[unverified]]") ? undefined : demoUrl(ctx.provider, externalId) };
+      }
+    }
     demoCreates.set(ctx.idempotencyKey, (demoCreates.get(ctx.idempotencyKey) ?? 0) + 1);
     if (ctx.text.includes("[[fail]]")) {
       throw new ProviderRequestError({
@@ -162,7 +212,6 @@ export const demoAdapter: ProviderAdapter = {
       });
     }
     demoCreated.add(ctx.idempotencyKey);
-    const externalId = `demo_${ctx.idempotencyKey}`;
     if (ctx.text.includes("[[unverified]]")) return { externalId };
     return { externalId, permalink: demoUrl(ctx.provider, externalId) };
   },

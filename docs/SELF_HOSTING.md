@@ -8,7 +8,7 @@ Open http://localhost:3000 and choose **Open the demo desk**.
 
 Sign-in after the seed: `ava@northwind.studio` / `pilot-demo`.
 
-That command starts Postgres, Redis, the API (migrates, and seeds when `SEED_DEMO=true`), the worker, and the web app. The web app is published on `127.0.0.1:3000` and the API on `127.0.0.1:4000`. Media and the generated encryption key live on the `media` volume.
+That command starts Postgres, Redis, the API (migrates, and seeds when `SEED_DEMO=true`), the worker, and the web app. The web app is published on `127.0.0.1:3000` and the API on `127.0.0.1:4000`. Media and the generated encryption key live on the `media` volume. Compose sets `ALLOW_DEFAULT_DB_PASSWORD=true` because the image runs with `NODE_ENV=production` and the local database password is `postnewsroom`. A public install must set its own `DATABASE_URL` and leave that flag unset. The API refuses to boot otherwise.
 
 Compose does not ship a public encryption key. The API container writes `TOKEN_ENCRYPTION_KEY` to `/data/encryption.key` on first boot and the worker reads the same file. To use your own, set `TOKEN_ENCRYPTION_KEY` (`openssl rand -hex 32`) before the first boot and keep it. Losing it makes stored tokens unreadable on purpose.
 

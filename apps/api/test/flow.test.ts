@@ -39,7 +39,7 @@ describe("newsroom flow", () => {
   let postId = "";
 
   beforeAll(async () => {
-    resetDemoLedger();
+    await resetDemoLedger();
     resetMemoryLimiter();
     await prisma.$connect();
   });
@@ -71,6 +71,15 @@ describe("newsroom flow", () => {
     const brand = await json("/v1/brands", { method: "POST", cookie, body: JSON.stringify({ name: "City Desk", timezone: "UTC" }) });
     expect(brand.response.status).toBe(200);
     brandId = brand.data.id;
+  });
+
+  it("does not confirm that an email is already registered", async () => {
+    const again = await json("/v1/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ email, name: "Editor Quinn", password: "correct-horse" }),
+    });
+    expect(again.response.status).toBe(409);
+    expect(JSON.stringify(again.data)).not.toMatch(/already exists/i);
   });
 
   it("publishes a demo post once and keeps the permalink", async () => {
@@ -366,5 +375,58 @@ describe("newsroom flow", () => {
     expect(run.response.status).toBe(200);
     const sent = await prisma.inboxMessage.findMany({ where: { threadId: thread.id, direction: "OUTBOUND", status: "SENT" } });
     expect(sent).toHaveLength(0);
+  });
+
+  it("lets a client approve only a post shared with them", async () => {
+    const me = await json("/v1/auth/me", { cookie });
+    const workspaceId = me.data.memberships[0].workspace.id as string;
+    const clientEmail = `client_${Date.now()}@example.com`;
+    const registered = await json("/v1/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ email: clientEmail, name: "Casey Client", password: "correct-horse" }),
+    });
+    expect(registered.response.status).toBe(200);
+    const added = await json("/v1/members", {
+      method: "POST",
+      cookie,
+      body: JSON.stringify({ email: clientEmail, role: "CLIENT" }),
+    });
+    expect(added.response.status).toBe(200);
+    const post = await json("/v1/posts", {
+      method: "POST",
+      cookie,
+      body: JSON.stringify({
+        brandId,
+        body: "The client sees this sentence only after it is shared.",
+        accountIds: [accountId],
+        scheduledAt: new Date(Date.now() + 3600_000).toISOString(),
+      }),
+    });
+    const submitted = await json(`/v1/posts/${post.data.id}/submit`, { method: "POST", cookie });
+    const clientHeaders = { "x-workspace-id": workspaceId };
+    const hidden = await json("/v1/approvals", { cookie: registered.cookie, headers: clientHeaders });
+    expect(hidden.data).toEqual([]);
+    const blocked = await json(`/v1/approvals/${submitted.data.id}`, {
+      method: "POST",
+      cookie: registered.cookie,
+      headers: clientHeaders,
+      body: JSON.stringify({ decision: "approve" }),
+    });
+    expect(blocked.response.status).toBe(403);
+    const shared = await json(`/v1/posts/${post.data.id}/link`, {
+      method: "POST",
+      cookie,
+      body: JSON.stringify({ label: "Casey", email: clientEmail }),
+    });
+    expect(shared.response.status).toBe(200);
+    const visible = await json("/v1/approvals", { cookie: registered.cookie, headers: clientHeaders });
+    expect(visible.data).toHaveLength(1);
+    const approved = await json(`/v1/approvals/${submitted.data.id}`, {
+      method: "POST",
+      cookie: registered.cookie,
+      headers: clientHeaders,
+      body: JSON.stringify({ decision: "approve" }),
+    });
+    expect(approved.response.status).toBe(200);
   });
 });

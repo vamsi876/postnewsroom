@@ -42,6 +42,7 @@ services:
       ALLOW_DEMO_ACCOUNTS: "true"
       ALLOW_DEMO_LOGIN: "true"
       SEED_DEMO: "true"
+      ALLOW_DEFAULT_DB_PASSWORD: "true"
       APP_URL: http://localhost:3000
       PORT: "4000"
     volumes:
@@ -62,6 +63,7 @@ services:
       REDIS_URL: redis://redis:6379
       DATA_DIR: /data
       ALLOW_DEMO_ACCOUNTS: "true"
+      ALLOW_DEFAULT_DB_PASSWORD: "true"
     volumes:
       - media:/data
     depends_on:

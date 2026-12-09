@@ -7,14 +7,21 @@ import { useDesk } from "@/components/shell";
 import { EmptyState, ErrorLine, PageHead } from "@/components/ui";
 import type { Approval } from "@/lib/types";
 
+type Member = { role: string; user: { email: string; name: string } };
+
 export default function ApprovalsPage() {
   const [rows, setRows] = useState<Approval[]>([]);
+  const [clients, setClients] = useState<Member[]>([]);
+  const [shareEmail, setShareEmail] = useState("");
   const [link, setLink] = useState("");
   const [error, setError] = useState("");
   const { toast } = useDesk();
 
   function load() {
     api<Approval[]>("/v1/approvals").then(setRows).catch((reason: Error) => setError(reason.message));
+    api<Member[]>("/v1/members")
+      .then((members) => setClients(members.filter((member) => member.role === "CLIENT")))
+      .catch(() => setClients([]));
   }
   useEffect(load, []);
 
@@ -62,19 +69,34 @@ export default function ApprovalsPage() {
                   Reject
                 </button>
                 {item.post?.id && (
-                  <button
-                    className="btn ghost small"
-                    onClick={async () => {
-                      const created = await api<{ path: string }>(`/v1/posts/${item.post!.id}/link`, {
-                        method: "POST",
-                        body: JSON.stringify({ label: "Client" }),
-                      });
-                      setLink(`${window.location.origin}${created.path}`);
-                      toast("Approval link copied to the page. Send it to the client.");
-                    }}
-                  >
-                    Copy approval link
-                  </button>
+                  <>
+                    {clients.length > 0 && (
+                      <label className="field">
+                        <span>Client</span>
+                        <select value={shareEmail} aria-label="Client" onChange={(event) => setShareEmail(event.target.value)}>
+                          <option value="">Link only</option>
+                          {clients.map((member) => (
+                            <option key={member.user.email} value={member.user.email}>
+                              {member.user.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <button
+                      className="btn ghost small"
+                      onClick={async () => {
+                        const created = await api<{ path: string }>(`/v1/posts/${item.post!.id}/link`, {
+                          method: "POST",
+                          body: JSON.stringify({ label: "Client", ...(shareEmail ? { email: shareEmail } : {}) }),
+                        });
+                        setLink(`${window.location.origin}${created.path}`);
+                        toast(shareEmail ? "Shared with that client, and the link is on this page." : "Approval link copied to the page. Send it to the client.");
+                      }}
+                    >
+                      {shareEmail ? "Share this draft" : "Copy approval link"}
+                    </button>
+                  </>
                 )}
               </div>
             )}

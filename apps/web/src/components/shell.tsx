@@ -27,6 +27,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const path = usePathname();
   const router = useRouter();
   const [me, setMe] = useState<Me | null>(null);
+  const [workspaceId, setWorkspaceId] = useState("");
   const [brands, setBrands] = useState<Brand[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [brandId, setBrandId] = useState("");
@@ -45,16 +46,25 @@ export function Shell({ children }: { children: ReactNode }) {
     return rows;
   }
 
+  function chosenWorkspace(memberships: Me["memberships"]): string {
+    const saved = localStorage.getItem("nr.workspace");
+    if (saved && memberships.some((item) => item.workspace.id === saved)) return saved;
+    return memberships.find((item) => item.role === "CLIENT")?.workspace.id ?? memberships[0]?.workspace.id ?? "";
+  }
+
+  async function openDesk(nextWorkspaceId: string) {
+    localStorage.setItem("nr.workspace", nextWorkspaceId);
+    setWorkspaceId(nextWorkspaceId);
+    const next = await api<Me>("/v1/auth/me");
+    setMe(next);
+    await loadBrands();
+  }
+
   useEffect(() => {
     const theme = localStorage.getItem("nr.theme");
     if (theme === "dark") document.documentElement.dataset.theme = "dark";
     api<Me>("/v1/auth/me")
-      .then((next) => {
-        setMe(next);
-        const workspace = next.memberships[0]?.workspace.id ?? "";
-        if (workspace) localStorage.setItem("nr.workspace", workspace);
-        return loadBrands();
-      })
+      .then((next) => openDesk(chosenWorkspace(next.memberships)))
       .catch(() => router.replace("/login"));
   }, [router]);
 
@@ -107,11 +117,27 @@ export function Shell({ children }: { children: ReactNode }) {
       <aside className="rail">
         <Logo />
         <p className="kicker" style={{ marginTop: "0.35rem" }}>
-          Editor-in-chief
+          {me?.role === "CLIENT" ? "Client" : "Editor-in-chief"}
         </p>
         <p className="muted" style={{ margin: "0.2rem 0 0.6rem" }}>
           {me?.user.name ?? "…"} · {me?.role?.toLowerCase()}
         </p>
+        {(me?.memberships.length ?? 0) > 1 && (
+          <label className="field">
+            <span>Workspace</span>
+            <select
+              value={workspaceId}
+              aria-label="Workspace"
+              onChange={(event) => void openDesk(event.target.value)}
+            >
+              {me?.memberships.map((membership) => (
+                <option key={membership.workspace.id} value={membership.workspace.id}>
+                  {membership.workspace.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label className="field">
           <span>Brand</span>
           <select value={brandId} onChange={(event) => setBrandId(event.target.value)} aria-label="Brand">
