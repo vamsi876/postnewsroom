@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { PageHead } from "@/components/ui";
 
 type Row = { id: string; createdAt: string; actorType: string; actorId: string; action: string; targetType: string; metadata: unknown };
 
@@ -12,8 +13,9 @@ export default function AuditPage() {
   }, []);
   return (
     <div>
-      <h1 className="page-title">Audit</h1>
-      <p className="muted">Humans, agents, API keys, and client links. Export is the table itself.</p>
+      <PageHead kicker="Audit" title="Activity" action={<button className="btn" onClick={() => api<Row[]>("/v1/audit").then(setRows)}>Refresh</button>} />
+      <p className="muted">Who did what. Tokens are not stored in this log.</p>
+      {rows.length === 0 && <p className="muted">Nothing has been recorded yet.</p>}
       <table className="data">
         <thead>
           <tr>

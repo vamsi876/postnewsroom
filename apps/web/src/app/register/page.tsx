@@ -12,7 +12,8 @@ export default function RegisterPage() {
   const [error, setError] = useState("");
   return (
     <main className="auth">
-      <h1 className="page-title">Open a newsroom.</h1>
+      <h1 className="page-title">Create an account</h1>
+      <p className="kicker">Open a newsroom</p>
       <form
         onSubmit={async (event) => {
           event.preventDefault();
@@ -38,7 +39,7 @@ export default function RegisterPage() {
         </label>
         {error && <p className="error">{error}</p>}
         <button className="btn" type="submit">
-          Create the desk
+          Create account
         </button>
       </form>
     </main>

@@ -2,7 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { agentAction } from "@/lib/copy";
 import { useDesk } from "@/components/shell";
+import { ErrorLine, PageHead } from "@/components/ui";
 import type { AgentInfo, Run } from "@/lib/types";
 
 export default function AgentsPage() {
@@ -37,20 +39,24 @@ export default function AgentsPage() {
 
   return (
     <div>
-      <h1 className="page-title">The desk</h1>
-      <p className="muted">Agents file copy. You decide what ships. Trend scout cannot publish on its own.</p>
-      {error && <p className="error">{error}</p>}
+      <PageHead
+        kicker="The desk"
+        title="Agents"
+        action={<button className="btn" onClick={() => void run("creator", { idea })}>Write a draft</button>}
+      />
+      <p className="muted">Agents write drafts. You approve the exact text before anything is scheduled. Trend ideas always wait.</p>
+      <ErrorLine message={error} />
       {message && <p>{message}</p>}
       <div className="roster">
         {builtin.map((agent) => (
           <article key={agent.key} className="agent">
-            <div className="kicker">{agent.status}</div>
-            <h3 style={{ fontFamily: "var(--serif)", margin: "0.2rem 0" }}>{agent.name}</h3>
+            <div className="kicker">{agent.name}</div>
+            <h3 style={{ fontFamily: "var(--serif)", margin: "0.2rem 0" }}>{agentAction[agent.key] ?? agent.name}</h3>
             <p>{agent.job}</p>
             <div className="hash">{agent.scopes.join(" · ")}</div>
             {agent.key === "creator" && (
               <label className="field">
-                <span>Assignment</span>
+                <span>What should it write?</span>
                 <textarea value={idea} onChange={(event) => setIdea(event.target.value)} />
               </label>
             )}
@@ -61,18 +67,19 @@ export default function AgentsPage() {
               </label>
             )}
             <button
-              className="btn small"
+              className="btn ghost small"
+              disabled={agent.status === "stub"}
               onClick={() =>
                 void run(agent.key, agent.key === "coordinator" || agent.key === "planner" ? { goal } : { idea })
               }
             >
-              Run {agent.name}
+              {agent.status === "stub" ? "Not available yet" : agentAction[agent.key] ?? "Run"}
             </button>
           </article>
         ))}
       </div>
       <h2 className="page-title" style={{ fontSize: "1.6rem", marginTop: "1.4rem" }}>
-        The record
+        Recent runs
       </h2>
       <div className="list">
         {runs.map((run) => (

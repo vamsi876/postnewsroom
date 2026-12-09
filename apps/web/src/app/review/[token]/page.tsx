@@ -37,7 +37,7 @@ export default function ReviewPage() {
           <span className="pill">{variant.provider}</span> {variant.body}
         </p>
       ))}
-      <p className="hash">This approval is for {view.post.hash.slice(0, 12)} only.</p>
+      <p className="hash">This approval matches only the text above.</p>
       {view.approval?.stale && <p className="error">The draft changed after this link was sent. The approval was reset.</p>}
       {done && <p>{done}</p>}
       {view.approval?.status === "PENDING" && !view.approval.stale && (
@@ -46,7 +46,7 @@ export default function ReviewPage() {
             className="btn"
             onClick={async () => {
               await api(`/v1/public/approvals/${params.token}`, { method: "POST", body: JSON.stringify({ decision: "approve" }) });
-              setDone("Approved. The slot can take it from here.");
+              setDone("Approved. It will publish at the saved time.");
             }}
           >
             Approve this text
@@ -55,10 +55,10 @@ export default function ReviewPage() {
             className="btn ghost"
             onClick={async () => {
               await api(`/v1/public/approvals/${params.token}`, { method: "POST", body: JSON.stringify({ decision: "reject" }) });
-              setDone("Spiked.");
+              setDone("Rejected. It will not be scheduled.");
             }}
           >
-            Spike it
+            Reject
           </button>
         </div>
       )}

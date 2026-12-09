@@ -1,7 +1,9 @@
 export class ApiError extends Error {
-  constructor(message: string) {
+  code: string;
+  constructor(message: string, code = "ERROR") {
     super(message);
     this.name = "ApiError";
+    this.code = code;
   }
 }
 
@@ -20,8 +22,8 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   if (init?.body && !(init.body instanceof FormData)) headers.set("content-type", "application/json");
   const response = await fetch(`/backend${path}`, { ...init, headers, credentials: "include" });
   if (!response.ok) {
-    const data = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-    throw new ApiError(data?.error?.message ?? response.statusText);
+    const data = (await response.json().catch(() => null)) as { error?: { message?: string; code?: string } } | null;
+    throw new ApiError(data?.error?.message ?? response.statusText, data?.error?.code ?? "ERROR");
   }
   if (response.status === 204) return undefined as T;
   const type = response.headers.get("content-type") ?? "";

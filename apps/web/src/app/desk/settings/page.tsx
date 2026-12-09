@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { scopes } from "@postnewsroom/shared/client";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
+import { ErrorLine, PageHead } from "@/components/ui";
 
 type KeyRow = { id: string; name: string; prefix: string; scopes: string[] };
 type Member = { id: string; role: string; user: { email: string; name: string } };
@@ -18,6 +19,7 @@ export default function SettingsPage() {
   const [banned, setBanned] = useState("game-changer, unlock");
   const [provider, setProvider] = useState("demo");
   const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
 
   function load() {
     api<Member[]>("/v1/members").then(setMembers).catch(() => setMembers([]));
@@ -30,9 +32,10 @@ export default function SettingsPage() {
 
   return (
     <div>
-      <h1 className="page-title">Masthead</h1>
-      <p className="muted">Roles, guardrails, the model, and keys. None of this is paywalled.</p>
+      <PageHead kicker="Masthead" title="Settings" />
+      <p className="muted">People, blocked phrases, the model, and API keys.</p>
       {message && <p>{message}</p>}
+      <ErrorLine message={error} />
       {freshKey && <p className="hash">Copy this key now: {freshKey}</p>}
       <section className="card pad">
         <h2>People</h2>
@@ -51,23 +54,29 @@ export default function SettingsPage() {
           <button
             className="btn small"
             onClick={async () => {
-              await api("/v1/members", { method: "POST", body: JSON.stringify({ email, role }) });
-              setMessage("Added.");
-              load();
+              setError("");
+              try {
+                await api("/v1/members", { method: "POST", body: JSON.stringify({ email, role }) });
+                setMessage(`${email} can sign in with that role.`);
+                setEmail("");
+                load();
+              } catch (reason) {
+                setError(reason instanceof ApiError ? reason.message : "That person was not added.");
+              }
             }}
           >
-            Add
+            Invite
           </button>
         </div>
       </section>
       <section className="card pad" style={{ marginTop: "0.8rem" }}>
-        <h2>Guardrails</h2>
+        <h2>Blocked phrases</h2>
         <label className="field">
           <span>Banned phrases, comma separated</span>
           <input value={banned} onChange={(event) => setBanned(event.target.value)} />
         </label>
         <button
-          className="btn small"
+          className="btn ghost small"
           onClick={async () => {
             await api("/v1/guardrails", {
               method: "PUT",
@@ -132,7 +141,7 @@ export default function SettingsPage() {
               load();
             }}
           >
-            Mint a key
+            Create API key
           </button>
         </div>
       </section>

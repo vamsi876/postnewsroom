@@ -1,12 +1,14 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { useDesk } from "@/components/shell";
+import { EmptyState, ErrorLine, PageHead } from "@/components/ui";
 import type { Thread } from "@/lib/types";
 
 export default function InboxPage() {
-  const { brandId } = useDesk();
+  const { brandId, accounts } = useDesk();
   const [threads, setThreads] = useState<Thread[]>([]);
   const [active, setActive] = useState<string>("");
   const [body, setBody] = useState("");
@@ -26,8 +28,11 @@ export default function InboxPage() {
 
   return (
     <div>
-      <h1 className="page-title">Inbox</h1>
-      {error && <p className="error">{error}</p>}
+      <PageHead kicker="Replies" title="Inbox" />
+      <ErrorLine message={error} />
+      {!accounts.length && (
+        <EmptyState title="No account to read yet" body="Connect an account before replies can show up here." action={<Link className="btn" href="/desk/accounts">Connect an account</Link>} />
+      )}
       <div className="split card">
         <div>
           {threads.map((item) => (
@@ -61,11 +66,11 @@ export default function InboxPage() {
                   load();
                 }}
               >
-                Queue the reply
+                Save reply for approval
               </button>
             </>
           ) : (
-            <p className="muted">No threads on this brand.</p>
+            <p className="muted">No conversations yet. New replies from connected accounts will land here.</p>
           )}
         </div>
       </div>

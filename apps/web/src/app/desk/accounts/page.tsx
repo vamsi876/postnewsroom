@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 import { providers } from "@postnewsroom/shared/client";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { useDesk } from "@/components/shell";
+import { EmptyState, ErrorLine, PageHead } from "@/components/ui";
 
 const fields: Record<string, string[]> = {
   bluesky: ["identifier", "appPassword", "service"],
@@ -13,20 +14,42 @@ const fields: Record<string, string[]> = {
 };
 
 export default function AccountsPage() {
-  const { brandId, accounts, reloadAccounts } = useDesk();
+  const { brandId, accounts, reloadAccounts, toast } = useDesk();
   const [provider, setProvider] = useState("bluesky");
   const [creds, setCreds] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
+  const [code, setCode] = useState("");
   const [message, setMessage] = useState("");
 
   return (
     <div>
-      <div className="topbar">
-        <h1 className="page-title">Wires</h1>
-        <button className="btn ghost small" onClick={() => void api("/v1/accounts/health", { method: "POST" }).then(() => reloadAccounts())}>
-          Check every wire
-        </button>
-      </div>
+      <PageHead
+        kicker="Wires"
+        title="Accounts"
+        action={
+          <button className="btn ghost small" onClick={() => void api("/v1/accounts/health", { method: "POST" }).then(() => reloadAccounts())}>
+            Check connections
+          </button>
+        }
+      />
+      {accounts.length === 0 && (
+        <EmptyState
+          title="No accounts yet"
+          body="Add a practice account to try publishing without calling a network. You can connect a real account underneath."
+          action={
+            <button
+              className="btn"
+              onClick={async () => {
+                await api("/v1/accounts", { method: "POST", body: JSON.stringify({ brandId, provider, demo: true }) });
+                toast("Practice account added. It stays on this server.");
+                await reloadAccounts();
+              }}
+            >
+              Add a practice account
+            </button>
+          }
+        />
+      )}
       <div className="list">
         {accounts.map((account) => (
           <article key={account.id} className="item">
@@ -42,13 +65,13 @@ export default function AccountsPage() {
         ))}
       </div>
       <section className="card pad" style={{ marginTop: "1rem" }}>
-        <h2 style={{ fontFamily: "var(--serif)" }}>Connect a wire</h2>
+        <h2 style={{ fontFamily: "var(--serif)" }}>Connect an account</h2>
         <label className="field">
           <span>Network</span>
           <select value={provider} onChange={(event) => setProvider(event.target.value)}>
             {providers.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.label} {item.adapter === "stub" ? "(adapter stub)" : ""}
+                {item.label} {item.adapter === "stub" ? "(not available yet)" : ""}
               </option>
             ))}
           </select>
@@ -63,37 +86,43 @@ export default function AccountsPage() {
             />
           </label>
         ))}
-        {error && <p className="error">{error}</p>}
+        <ErrorLine message={error} code={code} />
         {message && <p>{message}</p>}
         <div className="row">
           <button
-            className="btn"
+            className={accounts.length ? "btn" : "btn ghost"}
             onClick={async () => {
               setError("");
+              setCode("");
               try {
                 await api("/v1/accounts", {
                   method: "POST",
                   body: JSON.stringify({ brandId, provider, credentials: creds }),
                 });
-                setMessage("Connected.");
+                setMessage("Connected. The token is stored encrypted.");
                 await reloadAccounts();
               } catch (reason) {
-                setError(reason instanceof Error ? reason.message : "Could not connect");
+                if (reason instanceof ApiError) {
+                  setError(reason.message);
+                  setCode(reason.code);
+                } else setError("The account was not connected.");
               }
             }}
           >
             Connect
           </button>
-          <button
-            className="btn ghost"
-            onClick={async () => {
-              await api("/v1/accounts", { method: "POST", body: JSON.stringify({ brandId, provider, demo: true }) });
-              setMessage("Demo wire added. Nothing leaves this server.");
-              await reloadAccounts();
-            }}
-          >
-            Add a demo wire
-          </button>
+          {accounts.length > 0 && (
+            <button
+              className="btn ghost"
+              onClick={async () => {
+                await api("/v1/accounts", { method: "POST", body: JSON.stringify({ brandId, provider, demo: true }) });
+                toast("Practice account added.");
+                await reloadAccounts();
+              }}
+            >
+              Add a practice account
+            </button>
+          )}
         </div>
       </section>
     </div>

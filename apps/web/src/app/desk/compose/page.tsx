@@ -1,9 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { providers, providerLength, scoreVoice, type ProviderId } from "@postnewsroom/shared/client";
-import { api } from "@/lib/api";
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { nextBestSlot, providers, providerLength, scoreVoice, type ProviderId } from "@postnewsroom/shared/client";
+import { api, ApiError } from "@/lib/api";
+import { browserTimeZone, toDateTimeLocal } from "@/lib/copy";
 import { useDesk } from "@/components/shell";
+import { EmptyState, ErrorLine, PageHead } from "@/components/ui";
 
 export default function ComposePage() {
   const { brandId, brands, accounts } = useDesk();
@@ -15,6 +18,13 @@ export default function ComposePage() {
   const [variants, setVariants] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [code, setCode] = useState("");
+
+  useEffect(() => {
+    if (when || !brand) return;
+    const slot = nextBestSlot(brand.bestHours ?? [9, 15], brand.timezone || browserTimeZone());
+    setWhen(toDateTimeLocal(slot));
+  }, [brand, when]);
 
   const selected = accounts.filter((account) => picked.includes(account.id));
   const voice = useMemo(
@@ -32,6 +42,7 @@ export default function ComposePage() {
 
   async function save(submit: boolean) {
     setError("");
+    setCode("");
     setMessage("");
     try {
       const post = await api<{ id: string }>("/v1/posts", {
@@ -48,22 +59,38 @@ export default function ComposePage() {
         }),
       });
       if (submit) await api(`/v1/posts/${post.id}/submit`, { method: "POST" });
-      setMessage(submit ? "In the copy queue. The hash is bound to this text." : "Saved as a draft.");
+      setMessage(submit ? "Submitted for approval. Edit the text and this approval no longer counts." : "Draft saved.");
       setBody("");
       setTitle("");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not save");
+      if (reason instanceof ApiError) {
+        setError(reason.message);
+        setCode(reason.code);
+      } else setError("The post was not saved.");
     }
+  }
+
+  if (!accounts.length) {
+    return (
+      <div>
+        <PageHead kicker="Compose" title="Write" />
+        <EmptyState
+          title="Connect an account first"
+          body="A post needs somewhere to go. A practice account stays on this server and is enough to try the queue."
+          action={<Link className="btn" href="/desk/accounts">Connect an account</Link>}
+        />
+      </div>
+    );
   }
 
   return (
     <div>
-      <h1 className="page-title">Compose</h1>
-      <p className="muted">One story, a cut for each network. Editing later cancels the approval.</p>
+      <PageHead kicker="Compose" title="Write" />
+      <p className="muted">One post, with a shorter version per network if you need it. The publish time is the next open hour for this brand.</p>
       <div className="compose">
         <div>
           <label className="field">
-            <span>Hed</span>
+            <span>Title</span>
             <input value={title} onChange={(event) => setTitle(event.target.value)} />
           </label>
           <label className="field">
@@ -71,7 +98,7 @@ export default function ComposePage() {
             <textarea value={body} onChange={(event) => setBody(event.target.value)} />
           </label>
           <label className="field">
-            <span>Slot</span>
+            <span>Publish time</span>
             <input type="datetime-local" value={when} onChange={(event) => setWhen(event.target.value)} />
           </label>
           <div className="list">
@@ -92,17 +119,17 @@ export default function ComposePage() {
           </div>
           {score && (
             <p>
-              Copy desk <strong>{score.score}</strong>. {score.notes.join(" ")}
+              Voice score <strong>{score.score}</strong>. {score.notes.join(" ")}
             </p>
           )}
-          {error && <p className="error">{error}</p>}
+          <ErrorLine message={error} code={code} />
           {message && <p>{message}</p>}
           <div className="row">
             <button className="btn ghost" onClick={() => void save(false)}>
               Save draft
             </button>
-            <button className="btn" onClick={() => void save(true)}>
-              Send to the queue
+            <button className="btn" onClick={() => void save(true)} disabled={!body.trim()}>
+              Submit for approval
             </button>
           </div>
         </div>
@@ -122,14 +149,14 @@ export default function ComposePage() {
                 </header>
                 <textarea
                   value={variants[account.provider] ?? ""}
-                  placeholder={body || "Variant, if this network needs a different cut"}
+                  placeholder={body || "Optional shorter version for this network"}
                   onChange={(event) => setVariants((current) => ({ ...current, [account.provider]: event.target.value }))}
                 />
                 <p>{text || "The preview uses the shared body until you write a cut."}</p>
               </article>
             );
           })}
-          {selected.length === 0 && <p className="muted">Pick the wires this story should run on.</p>}
+          {selected.length === 0 && <p className="muted">Choose the accounts this post should use.</p>}
         </div>
       </div>
     </div>

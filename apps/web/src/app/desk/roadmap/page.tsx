@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 const later = [
   ["Competitor watch", "No external profiles yet. The agent refuses to invent competitor numbers."],
   ["Trend feeds", "Trend scout proposes from your pillars and says so. Live trend sources are not connected."],
@@ -11,8 +13,14 @@ const later = [
 export default function RoadmapPage() {
   return (
     <div>
-      <h1 className="page-title">Not in this issue</h1>
-      <p className="muted">These are visible so the desk does not pretend. Each one is a stub, not a silent failure.</p>
+      <div className="topbar">
+        <div>
+          <p className="kicker">Roadmap</p>
+          <h1 className="page-title">Later</h1>
+        </div>
+        <Link className="btn" href="/desk/compose">Write a post</Link>
+      </div>
+      <p className="muted">These are listed so the product does not pretend they work.</p>
       <div className="list">
         {later.map(([title, body]) => (
           <article key={title} className="item">

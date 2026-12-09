@@ -1,8 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { statusLabel } from "@/lib/copy";
 import { useDesk } from "@/components/shell";
+import { PageHead } from "@/components/ui";
 import type { Post } from "@/lib/types";
 
 function startOfWeek(date: Date): Date {
@@ -15,7 +18,7 @@ function startOfWeek(date: Date): Date {
 }
 
 export default function CalendarPage() {
-  const { brandId } = useDesk();
+  const { brandId, toast } = useDesk();
   const [anchor, setAnchor] = useState(() => startOfWeek(new Date()));
   const [posts, setPosts] = useState<Post[]>([]);
 
@@ -39,19 +42,21 @@ export default function CalendarPage() {
 
   return (
     <div>
-      <div className="topbar">
-        <h1 className="page-title">The week</h1>
-        <div className="row">
-          <button className="btn ghost small" onClick={() => setAnchor(new Date(anchor.getTime() - 7 * 86400000))}>
-            Previous
-          </button>
-          <button className="btn ghost small" onClick={() => setAnchor(startOfWeek(new Date()))}>
-            This week
-          </button>
-          <button className="btn ghost small" onClick={() => setAnchor(new Date(anchor.getTime() + 7 * 86400000))}>
-            Next
-          </button>
-        </div>
+      <PageHead
+        kicker="The week"
+        title="Calendar"
+        action={<Link className="btn" href="/desk/compose">Write a post</Link>}
+      />
+      <div className="row" style={{ marginBottom: "0.8rem" }}>
+        <button className="btn ghost small" onClick={() => setAnchor(new Date(anchor.getTime() - 7 * 86400000))}>
+          Previous
+        </button>
+        <button className="btn ghost small" onClick={() => setAnchor(startOfWeek(new Date()))}>
+          This week
+        </button>
+        <button className="btn ghost small" onClick={() => setAnchor(new Date(anchor.getTime() + 7 * 86400000))}>
+          Next
+        </button>
       </div>
       <div className="week">
         {days.map((day) => {
@@ -69,7 +74,11 @@ export default function CalendarPage() {
                 const when = new Date(day);
                 const previous = post.scheduledAt ? new Date(post.scheduledAt) : new Date();
                 when.setHours(previous.getHours(), previous.getMinutes(), 0, 0);
+                const previousIso = previous.toISOString();
                 await api(`/v1/posts/${id}`, { method: "PATCH", body: JSON.stringify({ scheduledAt: when.toISOString() }) });
+                toast(`Moved to ${day.toLocaleDateString(undefined, { weekday: "long" })}.`, () => {
+                  void api(`/v1/posts/${id}`, { method: "PATCH", body: JSON.stringify({ scheduledAt: previousIso }) }).then(() => load(anchor));
+                });
                 load(anchor);
               }}
             >
@@ -84,7 +93,7 @@ export default function CalendarPage() {
                   onDragStart={(event) => event.dataTransfer.setData("text/post-id", post.id)}
                 >
                   <strong>{post.title || post.body.slice(0, 72)}</strong>
-                  <div className="muted">{post.status.replaceAll("_", " ").toLowerCase()}</div>
+                  <div className="muted">{statusLabel[post.status] ?? post.status}</div>
                 </article>
               ))}
             </section>

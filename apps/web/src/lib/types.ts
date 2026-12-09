@@ -14,6 +14,7 @@ export type Brand = {
     learnedSummary?: string;
   };
   accounts?: Account[];
+  bestHours?: number[];
 };
 
 export type Account = {

@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { useDesk } from "@/components/shell";
+import { EmptyState, PageHead } from "@/components/ui";
 
 type Overview = {
   impressions: number;
@@ -34,17 +36,18 @@ export default function AnalyticsPage() {
 
   return (
     <div>
-      <div className="topbar">
-        <h1 className="page-title">What ran</h1>
-        <div className="row">
-          <a className="btn ghost small" href={`/backend/v1/analytics/report.csv?brandId=${brandId}`}>
-            CSV
+      <PageHead
+        kicker="What ran"
+        title="Results"
+        action={
+          <a className="btn" href={`/backend/v1/analytics/report.csv?brandId=${brandId}`}>
+            Download CSV
           </a>
-          <a className="btn ghost small" href={`/backend/v1/analytics/report.pdf?brandId=${brandId}`}>
-            PDF
-          </a>
-        </div>
-      </div>
+        }
+      />
+      {!data && (
+        <EmptyState title="No results yet" body="Publish a post, then come back for impressions and the top post." action={<Link className="btn" href="/desk/compose">Write a post</Link>} />
+      )}
       {data && (
         <>
           <div className="stats">
@@ -59,8 +62,9 @@ export default function AnalyticsPage() {
               <polyline fill="none" stroke="currentColor" strokeWidth="2" points={points} />
             </svg>
             <p>
-              Top story: <strong>{data.topTitle}</strong> ({data.topEngagement})
+              Top post: <strong>{data.topTitle}</strong> ({data.topEngagement})
             </p>
+            <p><a href={`/backend/v1/analytics/report.pdf?brandId=${brandId}`}>Download PDF</a></p>
           </section>
         </>
       )}
