@@ -13,6 +13,19 @@ export const statusLabel: Record<string, string> = {
   OPEN: "Open",
 };
 
+export const agentMascot: Record<string, string> = {
+  coordinator: "scoop",
+  planner: "slate",
+  creator: "quill",
+  brand_voice: "quill",
+  trend_scout: "scout",
+  competitor_watch: "scout",
+  publisher: "scoop",
+  inbox: "echo",
+  insights: "ledger",
+  connection_health: "beacon",
+};
+
 export const agentAction: Record<string, string> = {
   creator: "Write a draft",
   planner: "Plan the week",

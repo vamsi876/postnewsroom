@@ -237,7 +237,11 @@ describe("newsroom flow", () => {
   });
 
   it("refuses demo sign-in unless the server allows it", async () => {
+    const previous = process.env.ALLOW_DEMO_LOGIN;
+    delete process.env.ALLOW_DEMO_LOGIN;
     const demo = await json("/v1/auth/demo", { method: "POST" });
+    if (previous === undefined) delete process.env.ALLOW_DEMO_LOGIN;
+    else process.env.ALLOW_DEMO_LOGIN = previous;
     expect(demo.response.status).toBe(403);
   });
 

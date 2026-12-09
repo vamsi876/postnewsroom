@@ -6,6 +6,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
 COPY apps ./apps
 COPY packages ./packages
 COPY scripts ./scripts
+COPY brand ./brand
 RUN pnpm install --frozen-lockfile
 RUN pnpm db:generate
 RUN pnpm --filter @postnewsroom/web build

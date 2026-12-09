@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { agentAction } from "@/lib/copy";
+import { agentAction, agentMascot } from "@/lib/copy";
 import { useDesk } from "@/components/shell";
 import { ErrorLine, PageHead } from "@/components/ui";
 import type { AgentInfo, Run } from "@/lib/types";
@@ -50,8 +50,9 @@ export default function AgentsPage() {
       <div className="roster">
         {builtin.map((agent) => (
           <article key={agent.key} className="agent">
+            {agentMascot[agent.key] ? <img className="mascot sm" src={`/mascots/${agentMascot[agent.key]}.svg`} alt="" /> : null}
             <div className="kicker">{agent.name}</div>
-            <h3 style={{ fontFamily: "var(--serif)", margin: "0.2rem 0" }}>{agentAction[agent.key] ?? agent.name}</h3>
+            <h3 className="font-brand" style={{ margin: "0.2rem 0" }}>{agentAction[agent.key] ?? agent.name}</h3>
             <p>{agent.job}</p>
             <div className="hash">{agent.scopes.join(" · ")}</div>
             {agent.key === "creator" && (

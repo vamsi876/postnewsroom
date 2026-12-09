@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { product } from "@postnewsroom/shared/client";
 import { api } from "@/lib/api";
+import { Logo } from "@/components/logo";
 import type { Account, Brand, Me } from "@/lib/types";
 
 const links: [string, string, string][] = [
@@ -105,9 +105,7 @@ export function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="shell">
       <aside className="rail">
-        <div className="wordmark" style={{ fontSize: "1.35rem" }}>
-          Post<em>Newsroom</em>
-        </div>
+        <Logo />
         <p className="kicker" style={{ marginTop: "0.35rem" }}>
           Editor-in-chief
         </p>
@@ -137,9 +135,9 @@ export function Shell({ children }: { children: ReactNode }) {
           className="btn ghost small"
           style={{ marginTop: "1rem" }}
           onClick={() => {
-            const next = document.documentElement.dataset.theme === "dark" ? "" : "dark";
+            const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
             document.documentElement.dataset.theme = next;
-            localStorage.setItem("nr.theme", next ? "dark" : "light");
+            localStorage.setItem("nr.theme", next);
           }}
         >
           Dark mode
@@ -150,22 +148,27 @@ export function Shell({ children }: { children: ReactNode }) {
       </aside>
       <section className="main">
         <div className="topbar">
-          <div className="kicker">{product.tagline}</div>
+          <div className="kicker">You edit. Agents file.</div>
           <button className="btn ghost small" onClick={() => void signOut()}>
             Sign out
           </button>
         </div>
         {sick.length > 0 && (
           <div className="banner">
+            <div className="agent-row">
+              <img className="mascot sm" src="/mascots/beacon.svg" alt="" />
+              <div>
             <strong>
               {sick.length} account{sick.length === 1 ? "" : "s"} need a reconnect.
             </strong>
             {sick.map((account) => (
               <div key={account.id}>
-                {account.provider}: {account.healthDetail}
+                {account.displayName || account.provider} on {account.provider} needs attention. {account.healthDetail}
               </div>
             ))}
             <Link href="/desk/accounts">Check connections</Link>
+              </div>
+            </div>
           </div>
         )}
         {error && <p className="error">{error}</p>}

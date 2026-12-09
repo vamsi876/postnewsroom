@@ -1,31 +1,39 @@
 import type { Metadata } from "next";
-import { Fraunces, IBM_Plex_Mono, Outfit } from "next/font/google";
+import "@fontsource/outfit/500.css";
+import "@fontsource/outfit/600.css";
+import "@fontsource/outfit/700.css";
+import "@fontsource/roboto/400.css";
+import "@fontsource/roboto/500.css";
+import "@fontsource/roboto/700.css";
+import "@fontsource/roboto-mono/400.css";
+import "@fontsource/roboto-mono/500.css";
 import { product } from "@postnewsroom/shared/client";
 import "./globals.css";
 
-const serif = Fraunces({ subsets: ["latin"], variable: "--font-serif" });
-const sans = Outfit({ subsets: ["latin"], variable: "--font-sans" });
-const mono = IBM_Plex_Mono({ subsets: ["latin"], weight: ["400", "500"], variable: "--font-mono" });
+const description =
+  "Your AI newsroom for social media: open-source, AI-agent-first alternative to Metricool.";
 
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.APP_URL ?? "http://localhost:3000"),
   title: product.name,
-  description: product.tagline,
+  description,
+  openGraph: {
+    title: product.name,
+    description,
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${serif.variable} ${sans.variable} ${mono.variable}`}>
+    <html lang="en">
       <head>
         <script
           dangerouslySetInnerHTML={{
-            __html: `try{if(localStorage.getItem('nr.theme')==='dark')document.documentElement.dataset.theme='dark'}catch(e){}`,
+            __html: `try{var t=localStorage.getItem('nr.theme');if(t==='dark'||t==='light')document.documentElement.dataset.theme=t}catch(e){}`,
           }}
         />
       </head>
-      <body style={{ fontFamily: "var(--font-sans), Outfit, sans-serif" }}>
-        <style>{`:root{--serif:var(--font-serif),Fraunces,serif;--sans:var(--font-sans),Outfit,sans-serif;--mono:var(--font-mono),monospace}`}</style>
-        {children}
-      </body>
+      <body className="font-plain bg-md-surface text-md-on-surface">{children}</body>
     </html>
   );
 }

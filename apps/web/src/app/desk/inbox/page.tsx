@@ -31,7 +31,7 @@ export default function InboxPage() {
       <PageHead kicker="Replies" title="Inbox" />
       <ErrorLine message={error} />
       {!accounts.length && (
-        <EmptyState title="No account to read yet" body="Connect an account before replies can show up here." action={<Link className="btn" href="/desk/accounts">Connect an account</Link>} />
+        <EmptyState title="No account to read yet" body="Echo reads replies after you connect an account." mascot="echo" action={<Link className="btn" href="/desk/accounts">Connect an account</Link>} />
       )}
       <div className="split card">
         <div>

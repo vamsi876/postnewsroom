@@ -74,11 +74,12 @@ export default function ComposePage() {
     return (
       <div>
         <PageHead kicker="Compose" title="Write" />
-        <EmptyState
-          title="Connect an account first"
-          body="A post needs somewhere to go. A practice account stays on this server and is enough to try the queue."
-          action={<Link className="btn" href="/desk/accounts">Connect an account</Link>}
-        />
+          <EmptyState
+            title="Connect an account first"
+            body="Beacon needs a network before a post can go anywhere. A practice account stays on this server."
+            mascot="beacon"
+            action={<Link className="btn" href="/desk/accounts">Connect an account</Link>}
+          />
       </div>
     );
   }

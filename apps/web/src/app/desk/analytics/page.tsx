@@ -46,7 +46,7 @@ export default function AnalyticsPage() {
         }
       />
       {!data && (
-        <EmptyState title="No results yet" body="Publish a post, then come back for impressions and the top post." action={<Link className="btn" href="/desk/compose">Write a post</Link>} />
+        <EmptyState title="No results yet" body="Ledger needs a published post before there is a number to explain." mascot="ledger" action={<Link className="btn" href="/desk/compose">Write a post</Link>} />
       )}
       {data && (
         <>

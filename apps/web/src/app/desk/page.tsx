@@ -40,7 +40,13 @@ export default function DeskPage() {
       <p className="kicker">The desk · about 60 seconds</p>
       <h1 className="page-title">{me?.user.name.split(" ")[0] ?? "You"}, here is what needs you.</h1>
       <section className="card pad check">
-        <strong>First-run checklist</strong>
+        <div className="agent-row">
+          <img className="mascot sm" src="/mascots/scoop.svg" alt="" />
+          <div>
+            <strong>First minute</strong>
+            <p className="muted">Scoop will not publish anything until you approve the exact text.</p>
+          </div>
+        </div>
         <ol>
           {steps.map((step) => (
             <li key={step.label} data-done={step.done ? "true" : "false"}>
@@ -113,7 +119,7 @@ export default function DeskPage() {
           <div className="kicker">Schedule</div>
           <h2 style={{ fontFamily: "var(--serif)", marginTop: 0 }}>Recent posts</h2>
           {posts.length === 0 ? (
-            <EmptyState title="No posts yet" body="Write one sentence. It stays a draft until you submit it for approval." action={<Link className="btn" href="/desk/compose">Write your first post</Link>} />
+            <EmptyState title="No posts yet" body="Write your first post. Scoop will suggest a time, and it stays a draft until you approve it." mascot="scoop" action={<Link className="btn" href="/desk/compose">Write your first post</Link>} />
           ) : (
             <div className="list">
               {posts.slice(0, 6).map((post) => (
