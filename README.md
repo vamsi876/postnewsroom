@@ -1,112 +1,100 @@
 <p align="center">
-  <img src="docs/logo.svg" alt="PostNewsroom" width="96" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/social/readme-hero-dark.png" />
+    <img alt="PostNewsroom: your AI newsroom for social media" src="brand/social/readme-hero-light.png" width="100%" />
+  </picture>
 </p>
 
 <h1 align="center">PostNewsroom</h1>
 
 <p align="center">
-  <strong>The open-source, AI-agent-first alternative to Metricool.</strong>
+  <strong>Your AI newsroom for social media: open-source, AI-agent-first alternative to Metricool.</strong>
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="License AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-b42318" /></a>
-  <a href="https://github.com/vamsi876/postnewsroom/actions"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/vamsi876/postnewsroom/ci.yml?branch=main" /></a>
+  <a href="LICENSE"><img alt="License AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-FF5A28" /></a>
+  <a href="https://github.com/vamsi876/postnewsroom/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/vamsi876/postnewsroom/ci.yml?branch=main" /></a>
   <a href="https://github.com/vamsi876/postnewsroom/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/vamsi876/postnewsroom" /></a>
-  <a href="CONTRIBUTING.md"><img alt="Contributions welcome" src="https://img.shields.io/badge/contributions-welcome-1c1714" /></a>
+  <a href="CONTRIBUTING.md"><img alt="Contributions welcome" src="https://img.shields.io/badge/contributions-welcome-5A5CF2" /></a>
 </p>
 
-An AI newsroom for your social accounts. A desk of agents writes, plans, and replies. You are the editor-in-chief: nothing is published until you approve the exact text, and a post is live only when a public link comes back.
+<p align="center">
+  You edit. Agents file. A post is scheduled only after you approve the exact text, and it is marked published only when a public link comes back.
+</p>
 
-Self-host it. AGPL-3.0. No per-brand tax, and approvals are not a paid tier.
+## Desk
 
-The display name lives in [`packages/shared/src/product.ts`](packages/shared/src/product.ts). Package scope is `@postnewsroom/*`. Repository: https://github.com/vamsi876/postnewsroom.
+![Home](docs/screenshots/desk.png)
 
-![Landing](docs/screenshots/landing.png)
+![Write](docs/screenshots/compose.png)
 
-## The desk
+![Approvals](docs/screenshots/approvals.png)
 
-![The desk](docs/screenshots/desk.png)
+## What this edition does
 
-| | Metricool | Postiz | Mixpost Lite | PostNewsroom |
-|---|---|---|---|---|
-| Who does the work | A person, plus a metered assistant | A copilot on a scheduler | A person | A newsroom of agents, you edit |
-| Published means live | Users report posts marked published that never appeared | Status flag | Status flag | Only after a public permalink |
-| Retries | Double-posts show up in reviews | Standard jobs | Standard jobs | Lookup first, or stop. Never a second copy |
-| Approvals | Advanced plan and above | Present, not version-bound | Paid | In this edition, bound to the exact draft |
-| Your model | Theirs | Mostly OpenAI | Paid | OpenAI-compatible, Anthropic, xAI, Ollama, or none |
-| MCP, API, CLI | MCP on their cloud. API is paid | Yes | Paid Pro | Self-hosted, including direct media upload |
-| X and LinkedIn | Paid add-ons | Your app, self-hosted | X in Lite, LinkedIn paid | Your app credentials, no per-account tax |
-| License | Proprietary | AGPL-3.0 | MIT, features withheld | AGPL-3.0, governance included |
+| | PostNewsroom |
+|---|---|
+| License | [AGPL-3.0](LICENSE) |
+| Where it runs | Your Node process, Postgres, and Redis |
+| Published | Only after the adapter stores a public permalink |
+| Approval | Bound to the draft hash. An edit invalidates it |
+| Live network adapters | Bluesky, Mastodon, X, LinkedIn, with credentials you supply |
+| Other networks | A practice account, or a stub that says it did not post |
+| Model | Built-in demo, or OpenAI-compatible, Anthropic, xAI, or Ollama |
+| Interfaces | REST (`/docs`), MCP (`POST /mcp`), and the `postnewsroom` CLI |
+| Tokens at rest | AES-256-GCM. API keys and sessions are SHA-256 hashes |
 
-## Quickstart
+Design system built on Material Design 3. The logo, palette, and mascots are original. PostNewsroom is not affiliated with or endorsed by Google.
+
+## Quick start
 
 ```bash
 docker compose up
 ```
 
-Open http://localhost:3000 and choose **Open the demo desk**.
+Open http://localhost:3000 and choose **Open the demo desk**. The seeded sign-in is `ava@northwind.studio` / `pilot-demo` while `ALLOW_DEMO_LOGIN` and `SEED_DEMO` are on. Compose binds the ports to `127.0.0.1` and writes an encryption key into the media volume. Turn the demo flags off before anything but your own machine can reach it.
 
-Seeded editor-in-chief: `ava@northwind.studio` / `pilot-demo`. The demo never calls a network or a model.
+Without Docker: Node 22, Postgres 16, Redis 7.
 
-Without Docker: Node 22, Postgres 16, Redis 7. Copy `.env.example` to `.env`, then `pnpm install && pnpm db:generate && pnpm db:migrate && pnpm db:seed && pnpm dev`.
+```bash
+cp .env.example .env
+pnpm install
+pnpm db:generate
+pnpm db:migrate
+pnpm db:seed
+pnpm dev
+```
 
-Details: [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md).
+More detail is in [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md).
 
-## What you can run today
+## Agents and MCP
 
-![Compose](docs/screenshots/compose.png)
+| Agent | What you press | What it does |
+|---|---|---|
+| Scoop | Assign the week | Turns a goal into drafts and leaves them for approval |
+| Slate | Plan the week | Fills drafts from the brand's pillars |
+| Quill | Write a draft | Writes in the saved voice and waits |
+| Echo | Draft replies | Holds complaints and instruction-like comments for a person |
+| Ledger | Summarize results | Explains the numbers it was given |
+| Scout | Suggest timely posts | Always waits for approval. No live trend feed in this edition |
+| Beacon | Check connections | Warns admins before a token expires |
 
-![Calendar](docs/screenshots/calendar.png)
-
-![Copy queue](docs/screenshots/approvals.png)
-
-- Workspaces, brands, and roles: owner, admin, editor, analyst, client, viewer.
-- Bluesky and Mastodon adapters, plus X and LinkedIn against the official APIs with credentials you supply. Other networks are demo wires or honest stubs.
-- Composer with per-network limits and previews, media upload, and a week calendar you can drag.
-- A publisher that retries safely, names the failure, and warns every admin before a token dies.
-- One copy queue. Client links do not need an account. Editing the draft cancels the approval.
-- The desk: Editor, Planner, Writer, Copy desk, Inbox, Insights, Slot, and Wire. Trend scout always waits for you. Competitor watch does not invent numbers.
-- MCP, REST with OpenAPI at `/docs`, a `postnewsroom` CLI, webhooks, and scoped API keys (`read`, `draft`, `schedule`, `publish`, `reply`, `spend`).
-- Audit log, encrypted tokens, rate limits, CSRF.
-
-![Agents](docs/screenshots/agents.png)
-
-![Inbox](docs/screenshots/inbox.png)
-
-![What ran](docs/screenshots/analytics.png)
-
-## Agents, MCP, and the CLI
-
-- [The desk](docs/AGENTS.md)
-- [MCP setup](docs/MCP.md). Server name `postnewsroom`, `POST /mcp`, direct `upload_media`.
-- CLI: `POSTNEWSROOM_URL` and `POSTNEWSROOM_API_KEY`, binary `postnewsroom`.
+Competitor watch is a stub and does not invent numbers.
 
 ```bash
 POSTNEWSROOM_URL=http://127.0.0.1:4000 POSTNEWSROOM_API_KEY=nr_... pnpm cli brands
 ```
 
-## Not in this issue
+MCP is `POST /mcp` with `Authorization: Bearer nr_…`. The tool list includes `upload_media`. Setup notes: [docs/MCP.md](docs/MCP.md).
 
-Link-in-bio, network-wide hashtags, ads, competitor feeds, and live adapters for Instagram, Facebook, TikTok, YouTube, Pinterest, Threads, and Google Business. The desk lists them as stubs instead of pretending. See [docs/ROADMAP.md](docs/ROADMAP.md).
+## Not in this edition
 
-## Why AGPL
-
-This is a server. The part worth copying is the agent desk and the publishing rules. AGPL-3.0 keeps self-hosting free and requires anyone who modifies the software and offers it over a network to share their source with those users. Mixpost’s MIT edition withholds the real product. We would rather ship the governance in the open edition.
+Link-in-bio, ads, a live competitor feed, and live adapters for Instagram, Facebook, TikTok, YouTube, Pinterest, Threads, and Google Business. Those networks are listed as stubs. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Docs
-
-The map is [docs/README.md](docs/README.md).
 
 - [Self-hosting](docs/SELF_HOSTING.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Agents](docs/AGENTS.md)
-- [MCP](docs/MCP.md)
-- [Releasing](docs/RELEASING.md)
-- [Research](docs/RESEARCH.md) and the [roadmap](docs/ROADMAP.md)
+- [Brand](brand/BRAND-GUIDE.md)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md)
-
-<p align="center">
-  <a href="https://star-history.com/#vamsi876/postnewsroom&Date">
-    <img alt="Star history" src="https://api.star-history.com/svg?repos=vamsi876/postnewsroom&type=Date" />
-  </a>
-</p>

@@ -8,6 +8,8 @@ export default tseslint.config(
       "**/dist/**",
       "**/coverage/**",
       "apps/web/next-env.d.ts",
+      "apps/web/tailwind.config.js",
+      "apps/web/postcss.config.js",
       "packages/db/prisma/migrations/**",
     ],
   },

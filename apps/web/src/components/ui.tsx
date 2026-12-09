@@ -14,10 +14,21 @@ export function PageHead({ kicker, title, action }: { kicker?: string; title: st
   );
 }
 
-export function EmptyState({ title, body, action }: { title: string; body: string; action: ReactNode }) {
+export function EmptyState({
+  title,
+  body,
+  action,
+  mascot,
+}: {
+  title: string;
+  body: string;
+  action: ReactNode;
+  mascot?: string;
+}) {
   return (
     <section className="card empty">
-      <h2>{title}</h2>
+      {mascot ? <img className="mascot" src={`/mascots/${mascot}.svg`} alt="" /> : null}
+      <h2 className="font-brand">{title}</h2>
       <p className="muted">{body}</p>
       <div className="row">{action}</div>
     </section>

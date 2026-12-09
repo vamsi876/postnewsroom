@@ -25,7 +25,7 @@ export default function ApprovalsPage() {
       <ErrorLine message={error} />
       {link && <p className="hash">Approval link, no login required: {link}</p>}
       {rows.length === 0 && (
-        <EmptyState title="Nothing to approve" body="Write a post and submit it. It will show up here for a yes or no." action={<Link className="btn" href="/desk/compose">Write a post</Link>} />
+        <EmptyState title="Nothing to approve" body="Write a post and submit it. Scoop will hold it here until you say yes." mascot="scoop" action={<Link className="btn" href="/desk/compose">Write a post</Link>} />
       )}
       <div className="list">
         {rows.map((item) => (

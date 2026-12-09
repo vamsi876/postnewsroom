@@ -35,7 +35,8 @@ export default function AccountsPage() {
       {accounts.length === 0 && (
         <EmptyState
           title="No accounts yet"
-          body="Add a practice account to try publishing without calling a network. You can connect a real account underneath."
+          body="Beacon can watch a practice account that never leaves this server. Connect a real network when you are ready."
+          mascot="beacon"
           action={
             <button
               className="btn"

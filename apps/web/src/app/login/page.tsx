@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
-import { product } from "@postnewsroom/shared/client";
+import { Logo } from "@/components/logo";
 import { api } from "@/lib/api";
 
 function LoginForm() {
@@ -29,7 +29,8 @@ function LoginForm() {
 
   return (
     <main className="auth">
-      <div className="kicker">{product.name}</div>
+      <Logo height={40} />
+      <img className="mascot" src="/mascots/scoop.svg" alt="" style={{ marginTop: "1rem" }} />
       <h1 className="page-title">Take the chair.</h1>
       <p className="muted">You are the editor-in-chief. The desk does not publish until you say so.</p>
       <form
@@ -63,7 +64,7 @@ function LoginForm() {
         </div>
       </form>
       <p>
-        <Link href="/register">Open a newsroom</Link>
+        <Link href="/register">Create an account</Link>
       </p>
     </main>
   );
