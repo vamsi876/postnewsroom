@@ -10,6 +10,7 @@ type View = {
   label: string;
   post: { title: string; body: string; hash: string; variants: { provider: string; body: string }[]; scheduledAt: string | null };
   approval: { id: string; status: string; stale: boolean } | null;
+  message?: string;
 };
 
 export default function ReviewPage() {
@@ -31,6 +32,7 @@ export default function ReviewPage() {
     <main className="auth">
       <div className="kicker">{view.product} · {view.brand}</div>
       <h1 className="page-title">{view.post.title || "A draft for you"}</h1>
+      {view.message && <p className="error">{view.message}</p>}
       <p>{view.post.body}</p>
       {view.post.variants.map((variant) => (
         <p key={variant.provider}>

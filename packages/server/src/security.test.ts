@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { assertEgressUrl, isBlockedAddress, policyFor } from "./egress";
+import http from "node:http";
+import { afterEach, describe, expect, it } from "vitest";
+import { assertEgressUrl, isBlockedAddress, policyFor, safeFetch, setEgressResolver } from "./egress";
 import { fenceUntrusted, inboundRisk, unwrapFence } from "./prompt-safety";
 
 describe("egress", () => {
@@ -14,6 +15,42 @@ describe("egress", () => {
   it("refuses the cloud metadata address", async () => {
     await expect(assertEgressUrl("http://169.254.169.254/latest/meta-data", policyFor("webhook"))).rejects.toThrow(/link-local|private/i);
   });
+
+  it("connects to the address it already checked", async () => {
+    let lookups = 0;
+    setEgressResolver(async () => {
+      lookups += 1;
+      return [{ address: "127.0.0.1", family: 4 }];
+    });
+    const server = http.createServer((req, res) => {
+      if (req.method === "POST") {
+        res.end(req.headers["content-type"] ?? "");
+        return;
+      }
+      res.end(req.headers.host ?? "");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    try {
+      const response = await safeFetch(fetch, `http://pinned.example:${port}/health`, { method: "GET" }, "webhook");
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(`pinned.example:${port}`);
+      expect(lookups).toBe(1);
+      const form = new FormData();
+      form.set("file", new Blob([Uint8Array.from([1, 2, 3])], { type: "image/png" }), "dot.png");
+      const posted = await safeFetch(fetch, `http://pinned.example:${port}/upload`, { method: "POST", body: form }, "webhook");
+      expect(posted.status).toBe(200);
+      expect(await posted.text()).toContain("multipart/form-data");
+    } finally {
+      setEgressResolver(null);
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    }
+  });
+});
+
+afterEach(() => {
+  setEgressResolver(null);
 });
 
 describe("untrusted text", () => {

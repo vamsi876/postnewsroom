@@ -67,7 +67,7 @@ export const postPatchSchema = z.object({
 });
 
 export const scheduleSchema = z.object({ scheduledAt: z.string().datetime() });
-export const linkSchema = z.object({ label: text(80).optional() });
+export const linkSchema = z.object({ label: text(80).optional(), email: z.string().email().optional() });
 export const decisionSchema = z.object({
   decision: z.enum(["approve", "reject"]),
   scheduledAt: z.string().datetime().nullable().optional(),

@@ -98,4 +98,20 @@ Direct dependency moves that cleared the audit: Vitest 4 (with Vite 6.4.6), Zod 
 
 ## Before a public launch
 
-Turn off `ALLOW_DEMO_LOGIN`, `SEED_DEMO`, and `ALLOW_DEMO_ACCOUNTS` on any install that is not a local demo. Set `ALLOW_REGISTRATION=false` after the first owner exists. Put TLS in front of the web app, set `APP_URL` to that `https` origin, and set `TRUST_PROXY=true` only for that proxy. Keep the generated encryption key and a database password that is not the Compose default. One API process is the supported shape until rate limits and the model budget move to Redis or a transaction. The DNS-rebinding gap above is the SSRF item I would not call closed for a multi-tenant hosted service.
+Turn off `ALLOW_DEMO_LOGIN`, `SEED_DEMO`, and `ALLOW_DEMO_ACCOUNTS` on any install that is not a local demo. Set `ALLOW_REGISTRATION=false` after the first owner exists. Put TLS in front of the web app, set `APP_URL` to that `https` origin, and set `TRUST_PROXY=true` only for that proxy. Keep the generated encryption key and a database password that is not the Compose default. Production refuses `postnewsroom:postnewsroom` in `DATABASE_URL` unless `ALLOW_DEFAULT_DB_PASSWORD=true`, which Compose sets only for the local demo.
+
+## v0.2 security follow-up
+
+The four deferred medium items and the three deferred low items are closed here.
+
+| Item | What changed |
+|---|---|
+| In-process rate limits | Auth, per-email, and per-actor windows use one Redis counter (`INCR` + `PEXPIRE`). If Redis is unreachable the request is refused. |
+| DNS rebinding | After the address check, the socket is opened with a lookup that returns only that address. The hostname stays on the request for SNI and the `Host` header. A redirect is resolved again. |
+| Model budget | `chargeModel` takes a transaction advisory lock on the workspace, then reads the day’s total and inserts the row. Two runs cannot both pass the last few cents. |
+| Client approvals | A `CLIENT` member can list and decide only posts shared with them, and only while the share matches the current hash. A public link stores the hash it was created for and will not show or approve a later draft. Clients and viewers do not receive the rest of the member list. |
+| Registration wording | A duplicate email no longer says the account exists. The password is hashed before the lookup. The HTTP status still differs from a new account, because this version has no mailer and signs the new user in. |
+| Default database password | Production boot fails when `DATABASE_URL` uses `postnewsroom:postnewsroom` unless the local-demo flag is set. |
+| Demo idempotency ledger | Demo creates are stored in Redis under the idempotency key (`SET NX`). Another process finds that post instead of creating it again. If Redis is down, the process keeps the in-memory ledger. |
+
+A client who also owns a personal workspace can switch desks in the rail. The first visit prefers the workspace where they are a client.

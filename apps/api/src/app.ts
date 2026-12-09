@@ -31,7 +31,8 @@ import {
   loginDemo,
   loginUser,
   logoutToken,
-  memoryHit,
+  rateHit,
+  RateLimitUnavailable,
   csrfMatches,
   requireManager,
   readPublicApproval,
@@ -165,8 +166,8 @@ export function createApp() {
     }
     const ip = clientIp(c.req.header("x-forwarded-for"));
     if (path === "/v1/auth/login" || path === "/v1/auth/register" || path === "/v1/auth/demo") {
-      const hit = memoryHit(`auth:${ip}`, 30, 60_000);
-      if (!hit.ok) return c.json({ error: { code: "RATE_LIMIT", message: "Too many sign-in attempts. Wait a minute." } }, 429);
+      const hit = await limitOrPause(c, `auth:${ip}`, 30);
+      if (hit) return hit;
     }
     const header = c.req.header("authorization") ?? "";
     const bearer = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
@@ -219,9 +220,8 @@ export function createApp() {
       }
     }
     if (actor) {
-      const hit = memoryHit(`api:${actor.id}`, 300, 60_000);
-      c.header("x-ratelimit-remaining", String(hit.remaining));
-      if (!hit.ok) return c.json({ error: { code: "RATE_LIMIT", message: "This key is going too fast." } }, 429);
+      const hit = await limitOrPause(c, `api:${actor.id}`, 300);
+      if (hit) return hit;
     }
     c.header("x-content-type-options", "nosniff");
     c.header("referrer-policy", "no-referrer");
@@ -268,7 +268,7 @@ export function createApp() {
 
   app.post("/v1/auth/register", async (c) => {
     const body = await readBody(c, registerSchema);
-    limitEmail(body.email);
+    await limitEmail(body.email);
     const result = await registerUser(body);
     setSession(c, result.session);
     return c.json({ user: result.user, workspace: result.workspace });
@@ -276,7 +276,7 @@ export function createApp() {
 
   app.post("/v1/auth/login", async (c) => {
     const body = await readBody(c, loginSchema);
-    limitEmail(body.email);
+    await limitEmail(body.email);
     const result = await loginUser(body.email, body.password);
     setSession(c, result.session);
     return c.json({ user: result.user });
@@ -386,12 +386,12 @@ export function createApp() {
   app.post("/v1/posts/:id/link", async (c) => {
     const { actor, workspaceId } = gate(c, "draft");
     const body = await readBody(c, linkSchema);
-    return c.json(await createClientLink(workspaceId, c.req.param("id"), actor, body.label ?? "Client"));
+    return c.json(await createClientLink(workspaceId, c.req.param("id"), actor, body.label ?? "Client", body.email));
   });
 
   app.get("/v1/approvals", async (c) => {
-    const { workspaceId } = gate(c, "read");
-    return c.json(await listApprovals(workspaceId, readQuery(c).status));
+    const { actor, workspaceId } = gate(c, "read");
+    return c.json(await listApprovals(workspaceId, readQuery(c).status, actor));
   });
   app.post("/v1/approvals/:id", async (c) => {
     const { actor, workspaceId } = gate(c, "read");
@@ -602,9 +602,10 @@ export function createApp() {
   });
 
   app.get("/v1/members", async (c) => {
-    const { workspaceId } = gate(c, "read");
+    const { actor, workspaceId } = gate(c, "read");
     const rows = await listMembers(workspaceId);
-    return c.json(rows.map((row) => ({ id: row.id, role: row.role, user: { id: row.user.id, email: row.user.email, name: row.user.name } })));
+    const visible = actor.role === "CLIENT" || actor.role === "VIEWER" ? rows.filter((row) => row.userId === actor.id) : rows;
+    return c.json(visible.map((row) => ({ id: row.id, role: row.role, user: { id: row.user.id, email: row.user.email, name: row.user.name } })));
   });
   app.post("/v1/members", async (c) => {
     const { actor, workspaceId } = gateSettings(c);
@@ -685,9 +686,37 @@ function clientIp(header: string | undefined): string {
   return "local";
 }
 
-function limitEmail(email: string): void {
-  const hit = memoryHit(`auth-email:${email.toLowerCase()}`, 8, 60_000);
-  if (!hit.ok) throw new DomainError("RATE_LIMIT", "Too many attempts for that email. Wait a minute.", 429);
+async function limitEmail(email: string): Promise<void> {
+  try {
+    const hit = await rateHit(`auth-email:${email.toLowerCase()}`, 8, 60_000);
+    if (!hit.ok) throw new DomainError("RATE_LIMIT", "Too many attempts for that email. Wait a minute.", 429);
+  } catch (error) {
+    if (error instanceof DomainError) throw error;
+    throw new DomainError("RATE_LIMIT", "Sign-in is paused because the rate limiter is unreachable. Try again shortly.", 503);
+  }
+}
+
+async function limitOrPause(
+  c: { header: (name: string, value: string) => void; json: (body: unknown, status?: number) => Response },
+  key: string,
+  limit: number,
+): Promise<Response | null> {
+  try {
+    const hit = await rateHit(key, limit, 60_000);
+    c.header("x-ratelimit-remaining", String(hit.remaining));
+    if (!hit.ok) {
+      return c.json({ error: { code: "RATE_LIMIT", message: "Too many attempts. Wait a minute and try again." } }, 429);
+    }
+    return null;
+  } catch (error) {
+    if (error instanceof RateLimitUnavailable) {
+      return c.json(
+        { error: { code: "RATE_LIMIT", message: "Sign-in is paused because the rate limiter is unreachable. Try again shortly." } },
+        503,
+      );
+    }
+    throw error;
+  }
 }
 
 function mustWorkspace(c: {

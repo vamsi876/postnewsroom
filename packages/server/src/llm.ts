@@ -314,24 +314,27 @@ async function modelBase(url: string): Promise<string> {
 
 export async function chargeModel(workspaceId: string, cents: number, note: string): Promise<void> {
   if (cents <= 0) return;
-  const guardrail = await prisma.guardrail.findUnique({ where: { workspaceId } });
-  const budget = guardrail?.dailyBudgetCents ?? 500;
-  const start = new Date();
-  start.setUTCHours(0, 0, 0, 0);
-  const spent = await prisma.usageLedger.aggregate({
-    where: { workspaceId, createdAt: { gte: start } },
-    _sum: { cents: true },
-  });
-  const used = spent._sum.cents ?? 0;
-  if (used + cents > budget) {
-    throw new DomainError(
-      "BUDGET",
-      `Today’s model budget is ${budget}¢ and ${used}¢ is already used. This run was not sent to the model.`,
-      402,
-    );
-  }
-  await prisma.usageLedger.create({
-    data: { id: id("use"), workspaceId, kind: "llm", cents, note },
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('postnewsroom.model'), hashtext(${workspaceId}))`;
+    const guardrail = await tx.guardrail.findUnique({ where: { workspaceId } });
+    const budget = guardrail?.dailyBudgetCents ?? 500;
+    const start = new Date();
+    start.setUTCHours(0, 0, 0, 0);
+    const spent = await tx.usageLedger.aggregate({
+      where: { workspaceId, createdAt: { gte: start } },
+      _sum: { cents: true },
+    });
+    const used = spent._sum.cents ?? 0;
+    if (used + cents > budget) {
+      throw new DomainError(
+        "BUDGET",
+        `Today’s model budget is ${budget}¢ and ${used}¢ is already used. This run was not sent to the model.`,
+        402,
+      );
+    }
+    await tx.usageLedger.create({
+      data: { id: id("use"), workspaceId, kind: "llm", cents, note },
+    });
   });
 }
 

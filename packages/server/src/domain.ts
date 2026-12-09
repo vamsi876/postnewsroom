@@ -74,14 +74,17 @@ export async function registerUser(input: { email: string; name: string; passwor
   if (!registrationOpen()) throw new DomainError("FORBIDDEN", "Registration is turned off on this server.", 403);
   if (!email.includes("@")) throw new DomainError("VALIDATION", "Enter a real email.");
   if (input.password.length < 8) throw new DomainError("VALIDATION", "Use at least 8 characters.");
+  const passwordHash = await bcrypt.hash(input.password, 10);
   const existing = await prisma.user.findUnique({ where: { email } });
-  if (existing) throw new DomainError("CONFLICT", "An account with that email already exists.", 409);
+  if (existing) {
+    throw new DomainError("CONFLICT", "Sign in if you already use this email. Otherwise try a different email.", 409);
+  }
   const user = await prisma.user.create({
     data: {
       id: id("usr"),
       email,
       name: input.name.trim() || email,
-      passwordHash: await bcrypt.hash(input.password, 10),
+      passwordHash,
     },
   });
   const workspace = await prisma.workspace.create({
@@ -133,6 +136,12 @@ export function assertRuntimeSecrets(): void {
   if (!production) return;
   if (!process.env.TOKEN_ENCRYPTION_KEY || usingDevEncryptionKey()) {
     throw new Error("Refusing to start in production with the public TOKEN_ENCRYPTION_KEY. Generate one with: openssl rand -hex 32");
+  }
+  const databaseUrl = process.env.DATABASE_URL ?? "";
+  if (process.env.ALLOW_DEFAULT_DB_PASSWORD !== "true" && databaseUrl.includes("postnewsroom:postnewsroom@")) {
+    throw new Error(
+      "Refusing to start in production with the default database password. Set DATABASE_URL to a private password. ALLOW_DEFAULT_DB_PASSWORD=true is only for a local demo.",
+    );
   }
 }
 
@@ -758,9 +767,21 @@ function isUnique(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && (error as { code: string }).code === "P2002";
 }
 
-export async function listApprovals(workspaceId: string, status?: string) {
+export async function listApprovals(workspaceId: string, status?: string, actor?: Actor) {
+  let sharedPostIds: string[] | undefined;
+  if (actor?.role === "CLIENT") {
+    const shares = await prisma.postShare.findMany({
+      where: { workspaceId, userId: actor.id, expiresAt: { gt: new Date() } },
+      select: { postId: true },
+    });
+    sharedPostIds = shares.map((share) => share.postId);
+  }
   const rows = await prisma.approval.findMany({
-    where: { workspaceId, status: status || undefined },
+    where: {
+      workspaceId,
+      status: status || undefined,
+      ...(sharedPostIds ? { postId: { in: sharedPostIds }, kind: "POST" } : {}),
+    },
     include: { post: { include: { variants: true, brand: true } }, message: { include: { thread: true } } },
     orderBy: { createdAt: "desc" },
     take: 100,
@@ -801,6 +822,12 @@ export async function decideApproval(input: {
     const when = input.scheduledAt ?? existing.post?.scheduledAt?.toISOString() ?? "";
     if (!when) throw new DomainError("VALIDATION", "Add a time, then approve. Changing the time does not change the approved text.");
   }
+  if (input.actor.role === "CLIENT" && input.actor.type === "user") {
+    if (existing.kind !== "POST" || !existing.postId) {
+      throw new DomainError("FORBIDDEN", "A client can approve only a post that was shared with them.", 403);
+    }
+    await assertClientShare(input.workspaceId, input.actor.id, existing.postId, existing.contentHash);
+  }
   const acting =
     input.actor.role === "CLIENT" || input.actor.type === "client_link"
       ? { ...input.actor, scopes: [...new Set([...input.actor.scopes, "schedule", "reply"])] }
@@ -815,6 +842,18 @@ export async function decideApproval(input: {
     });
     if (!approval || approval.status !== "PENDING") {
       throw new DomainError("CONFLICT", "This approval was already decided.", 409);
+    }
+    if (input.actor.role === "CLIENT" && input.actor.type === "user") {
+      if (approval.kind !== "POST" || !approval.postId) {
+        throw new DomainError("FORBIDDEN", "A client can approve only a post that was shared with them.", 403);
+      }
+      const share = await tx.postShare.findUnique({ where: { postId_userId: { postId: approval.postId, userId: input.actor.id } } });
+      if (!share || share.workspaceId !== input.workspaceId || share.expiresAt.getTime() < Date.now()) {
+        throw new DomainError("FORBIDDEN", "This draft was not shared with you. Ask the editor to share it.", 403);
+      }
+      if (share.contentHash !== approval.contentHash) {
+        throw new DomainError("STALE_APPROVAL", "This draft changed after it was shared. Ask the editor to share the new text.", 409);
+      }
     }
     if (approval.kind === "POST" && approval.post && approval.contentHash !== approval.post.contentHash) {
       await tx.approval.update({
@@ -878,10 +917,39 @@ export async function decideApproval(input: {
   return prisma.approval.findUniqueOrThrow({ where: { id: result.approvalId } });
 }
 
-export async function createClientLink(workspaceId: string, postId: string, actor: Actor, label = "Client") {
+async function assertClientShare(workspaceId: string, userId: string, postId: string, contentHash: string): Promise<void> {
+  const share = await prisma.postShare.findUnique({ where: { postId_userId: { postId, userId } } });
+  if (!share || share.workspaceId !== workspaceId || share.expiresAt.getTime() < Date.now()) {
+    throw new DomainError("FORBIDDEN", "This draft was not shared with you. Ask the editor to share it.", 403);
+  }
+  if (share.contentHash !== contentHash) {
+    throw new DomainError("STALE_APPROVAL", "This draft changed after it was shared. Ask the editor to share the new text.", 409);
+  }
+}
+
+export async function createClientLink(
+  workspaceId: string,
+  postId: string,
+  actor: Actor,
+  label = "Client",
+  shareEmail?: string,
+) {
   requireScope(actor, "draft");
   const post = await getPost(workspaceId, postId);
+  let shareUser: { id: string; email: string } | null = null;
+  if (shareEmail) {
+    const email = shareEmail.trim().toLowerCase();
+    const user = await prisma.user.findUnique({ where: { email } });
+    const membership = user
+      ? await prisma.membership.findUnique({ where: { workspaceId_userId: { workspaceId, userId: user.id } } })
+      : null;
+    if (!user || !membership || membership.role !== "CLIENT") {
+      throw new DomainError("VALIDATION", "Share with a client member. Invite them from Settings with the client role first.", 400);
+    }
+    shareUser = { id: user.id, email: user.email };
+  }
   const token = randomToken(24);
+  const expiresAt = new Date(Date.now() + 14 * 86400000);
   const link = await prisma.approvalLink.create({
     data: {
       id: id("lnk"),
@@ -889,9 +957,32 @@ export async function createClientLink(workspaceId: string, postId: string, acto
       postId: post.id,
       tokenHash: sha256(token),
       label,
-      expiresAt: new Date(Date.now() + 14 * 86400000),
+      contentHash: post.contentHash,
+      expiresAt,
     },
   });
+  if (shareUser) {
+    await prisma.postShare.upsert({
+      where: { postId_userId: { postId: post.id, userId: shareUser.id } },
+      create: {
+        id: id("shr"),
+        workspaceId,
+        postId: post.id,
+        userId: shareUser.id,
+        contentHash: post.contentHash,
+        expiresAt,
+      },
+      update: { contentHash: post.contentHash, expiresAt },
+    });
+    await audit({
+      workspaceId,
+      actor,
+      action: "approval.shared",
+      targetType: "post",
+      targetId: post.id,
+      metadata: { email: shareUser.email },
+    });
+  }
   await audit({ workspaceId, actor, action: "approval.link_created", targetType: "approval_link", targetId: link.id });
   return { token, expiresAt: link.expiresAt, path: `/review/${token}` };
 }
@@ -902,7 +993,26 @@ export async function readPublicApproval(token: string) {
     include: { post: { include: { variants: true, media: true, brand: true, approvals: { orderBy: { createdAt: "desc" }, take: 3 } } } },
   });
   if (!link || link.expiresAt.getTime() < Date.now()) throw new DomainError("NOT_FOUND", "This approval link is missing or expired.", 404);
-  const pending = link.post.approvals.find((item) => item.status === "PENDING") ?? link.post.approvals[0];
+  const bound = link.contentHash.length > 0 && link.contentHash === link.post.contentHash;
+  if (!bound) {
+    return {
+      label: link.label,
+      brand: link.post.brand.name,
+      post: {
+        id: link.post.id,
+        title: "",
+        body: "",
+        hash: link.contentHash,
+        variants: [],
+        scheduledAt: null,
+        status: link.post.status,
+      },
+      approval: null,
+      message: "This link is not for the current draft. Ask the editor for a new link.",
+      product: product.name,
+    };
+  }
+  const pending = link.post.approvals.find((item) => item.status === "PENDING" && item.contentHash === link.contentHash) ?? null;
   const stale = pending ? pending.contentHash !== link.post.contentHash : false;
   return {
     label: link.label,
