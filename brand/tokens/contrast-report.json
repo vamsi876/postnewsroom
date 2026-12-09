@@ -1,0 +1,28 @@
+{
+  "light": {
+    "on-primary on primary": 4.81,
+    "on-primary-container on primary-container": 13.31,
+    "on-secondary on secondary": 4.81,
+    "on-secondary-container on secondary-container": 13.31,
+    "on-tertiary on tertiary": 4.79,
+    "on-tertiary-container on tertiary-container": 13.31,
+    "on-sun on sun": 10.03,
+    "on-surface on surface": 16.31,
+    "on-surface-variant on surface": 8.87,
+    "primary on surface": 4.57,
+    "on-error on error": 6.46
+  },
+  "dark": {
+    "on-primary on primary": 7.71,
+    "on-primary-container on primary-container": 7.25,
+    "on-secondary on secondary": 7.71,
+    "on-secondary-container on secondary-container": 7.27,
+    "on-tertiary on tertiary": 7.76,
+    "on-tertiary-container on tertiary-container": 7.27,
+    "on-sun on sun": 10.03,
+    "on-surface on surface": 14.32,
+    "on-surface-variant on surface": 10.88,
+    "primary on surface": 10.92,
+    "on-error on error": 7.72
+  }
+}
