@@ -1,0 +1,86 @@
+name: postnewsroom
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postnewsroom
+      POSTGRES_PASSWORD: postnewsroom
+      POSTGRES_DB: postnewsroom
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postnewsroom"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  api:
+    build: .
+    command: >
+      sh -c ". /app/scripts/load-encryption-key.sh leader &&
+             i=0;
+             until pnpm --filter @postnewsroom/db exec prisma migrate deploy; do
+               i=$$((i+1));
+               if [ $$i -gt 20 ]; then exit 1; fi;
+               sleep 2;
+             done;
+             if [ \"$$SEED_DEMO\" = \"true\" ]; then pnpm --filter @postnewsroom/db exec tsx prisma/seed.ts; fi &&
+             pnpm --filter @postnewsroom/api start"
+    environment:
+      DATABASE_URL: postgresql://postnewsroom:postnewsroom@postgres:5432/postnewsroom
+      REDIS_URL: redis://redis:6379
+      DATA_DIR: /data
+      ALLOW_DEMO_ACCOUNTS: "true"
+      ALLOW_DEMO_LOGIN: "true"
+      SEED_DEMO: "true"
+      APP_URL: http://localhost:3000
+      PORT: "4000"
+    volumes:
+      - media:/data
+    ports:
+      - "127.0.0.1:4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build: .
+    command: sh -c ". /app/scripts/load-encryption-key.sh && pnpm --filter @postnewsroom/worker start"
+    environment:
+      DATABASE_URL: postgresql://postnewsroom:postnewsroom@postgres:5432/postnewsroom
+      REDIS_URL: redis://redis:6379
+      DATA_DIR: /data
+      ALLOW_DEMO_ACCOUNTS: "true"
+    volumes:
+      - media:/data
+    depends_on:
+      api:
+        condition: service_started
+      redis:
+        condition: service_healthy
+
+  web:
+    build: .
+    command: pnpm --filter @postnewsroom/web start
+    environment:
+      API_INTERNAL_URL: http://api:4000
+      PORT: "3000"
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  media:

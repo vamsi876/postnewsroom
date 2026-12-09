@@ -1,0 +1,18 @@
+name: Feature
+description: A desk, wire, or guardrail we should add
+labels: ["enhancement"]
+body:
+  - type: textarea
+    attributes:
+      label: The job to be done
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: Area
+      options:
+        - provider
+        - agents
+        - publishing
+        - web
+        - docs

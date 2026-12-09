@@ -1,0 +1,42 @@
+{
+  "name": "postnewsroom",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Open-source, agent-first social media management. The display name lives only in packages/shared/src/product.ts.",
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@9.15.9",
+  "scripts": {
+    "dev": "concurrently -n api,worker,web -c blue,magenta,green \"pnpm --filter @postnewsroom/api dev\" \"pnpm --filter @postnewsroom/worker dev\" \"pnpm --filter @postnewsroom/web dev\"",
+    "build": "pnpm -r --if-present build",
+    "lint": "eslint .",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "vitest run",
+    "db:generate": "pnpm --filter @postnewsroom/db generate",
+    "db:migrate": "pnpm --filter @postnewsroom/db migrate",
+    "db:seed": "pnpm --filter @postnewsroom/db seed",
+    "cli": "tsx apps/cli/src/index.ts",
+    "changeset": "changeset"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "concurrently": "^9.1.2",
+    "eslint": "^9.17.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.18.2",
+    "vite": "6.4.6",
+    "vitest": "^4.1.12",
+    "@changesets/cli": "^2.27.11"
+  },
+  "pnpm": {
+    "overrides": {
+      "postcss": "8.5.34",
+      "effect": "3.22.1",
+      "deepmerge-ts": "8.0.2",
+      "vite": "6.4.6"
+    }
+  }
+}

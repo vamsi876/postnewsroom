@@ -1,0 +1,432 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String         @id
+  email        String         @unique
+  name         String
+  passwordHash String
+  createdAt    DateTime       @default(now())
+  memberships  Membership[]
+  sessions     Session[]
+  apiKeys      ApiKey[]
+  notifications Notification[]
+}
+
+model Session {
+  id        String   @id
+  userId    String
+  tokenHash String   @unique
+  csrfHash  String   @default("")
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Workspace {
+  id            String            @id
+  name          String
+  slug          String            @unique
+  createdAt     DateTime          @default(now())
+  memberships   Membership[]
+  brands        Brand[]
+  apiKeys       ApiKey[]
+  guardrail     Guardrail?
+  llmConfig     LlmConfig?
+  auditLogs     AuditLog[]
+  agents        CustomAgent[]
+  webhooks      WebhookEndpoint[]
+  notifications Notification[]
+  approvalLinks ApprovalLink[]
+  usage         UsageLedger[]
+}
+
+model Membership {
+  id          String    @id
+  workspaceId String
+  userId      String
+  role        String
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+}
+
+model Brand {
+  id          String          @id
+  workspaceId String
+  name        String
+  slug        String
+  description String          @default("")
+  timezone    String          @default("UTC")
+  pillars     String[]        @default([])
+  goals       String          @default("")
+  voice       Json
+  bestHours   Int[]           @default([9, 15])
+  createdAt   DateTime        @default(now())
+  workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  accounts    SocialAccount[]
+  posts       Post[]
+  threads     InboxThread[]
+  examples    VoiceExample[]
+
+  @@unique([workspaceId, slug])
+}
+
+model VoiceExample {
+  id        String   @id
+  brandId   String
+  source    String
+  before    String   @default("")
+  after     String
+  weight    Int      @default(1)
+  createdAt DateTime @default(now())
+  brand     Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+}
+
+model SocialAccount {
+  id             String        @id
+  brandId        String
+  provider       String
+  handle         String
+  displayName    String
+  externalId     String        @default("")
+  credentialsEnc String        @default("")
+  status         String
+  health         String        @default("UNKNOWN")
+  healthDetail   String        @default("")
+  tokenExpiresAt DateTime?
+  lastCheckedAt  DateTime?
+  isDemo         Boolean       @default(false)
+  meta           Json?
+  createdAt      DateTime      @default(now())
+  brand          Brand         @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  targets        PostTarget[]
+  threads        InboxThread[]
+
+  @@index([brandId, provider])
+}
+
+model Post {
+  id          String         @id
+  brandId     String
+  authorId    String         @default("")
+  agentRunId  String         @default("")
+  title       String         @default("")
+  body        String
+  contentHash String
+  status      String
+  accountIds  String[]       @default([])
+  clientKey   String?
+  scheduledAt DateTime?
+  publishedAt DateTime?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  brand       Brand          @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  variants    PostVariant[]
+  media       MediaAsset[]
+  targets     PostTarget[]
+  approvals   Approval[]
+  links       ApprovalLink[]
+
+  @@unique([brandId, clientKey])
+  @@index([brandId, scheduledAt])
+  @@index([status])
+}
+
+model PostVariant {
+  id       String @id
+  postId   String
+  provider String
+  body     String
+  post     Post   @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, provider])
+}
+
+model MediaAsset {
+  id          String   @id
+  workspaceId String
+  postId      String?
+  filename    String
+  mime        String
+  path        String
+  alt         String   @default("")
+  size        Int
+  createdAt   DateTime @default(now())
+  post        Post?    @relation(fields: [postId], references: [id], onDelete: SetNull)
+}
+
+model PostTarget {
+  id              String        @id
+  postId          String
+  accountId       String
+  provider        String
+  status          String
+  attempts        Int           @default(0)
+  idempotencyKey  String        @unique
+  externalId      String        @default("")
+  permalink       String        @default("")
+  verifiedAt      DateTime?
+  createStartedAt DateTime?
+  nextAttemptAt   DateTime?
+  lastError       String        @default("")
+  errorCode       String        @default("")
+  suggestedFix    String        @default("")
+  publishedAt     DateTime?
+  updatedAt       DateTime      @updatedAt
+  post            Post          @relation(fields: [postId], references: [id], onDelete: Cascade)
+  account         SocialAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, accountId])
+  @@index([status, nextAttemptAt])
+}
+
+model MetricSnapshot {
+  id           String   @id
+  accountId    String
+  postTargetId String   @default("")
+  capturedAt   DateTime
+  impressions  Int      @default(0)
+  reach        Int      @default(0)
+  likes        Int      @default(0)
+  comments     Int      @default(0)
+  shares       Int      @default(0)
+  clicks       Int      @default(0)
+  saves        Int      @default(0)
+  followers    Int      @default(0)
+
+  @@index([accountId, capturedAt])
+  @@index([postTargetId])
+}
+
+model InboxThread {
+  id           String         @id
+  brandId      String
+  accountId    String?
+  provider     String
+  externalId   String         @default("")
+  authorName   String
+  authorHandle String
+  preview      String         @default("")
+  status       String
+  intent       String         @default("")
+  updatedAt    DateTime       @updatedAt
+  brand        Brand          @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  account      SocialAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  messages     InboxMessage[]
+}
+
+model InboxMessage {
+  id         String     @id
+  threadId   String
+  direction  String
+  body       String
+  status     String
+  agentRunId String     @default("")
+  createdAt  DateTime   @default(now())
+  thread     InboxThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  approvals  Approval[]
+}
+
+model Approval {
+  id          String        @id
+  workspaceId String
+  brandId     String
+  kind        String
+  status      String
+  required    Boolean       @default(true)
+  postId      String?
+  messageId   String?
+  contentHash String
+  snapshot    Json
+  agentRunId  String        @default("")
+  requestedBy String        @default("")
+  note        String        @default("")
+  decidedBy   String        @default("")
+  decidedAt   DateTime?
+  createdAt   DateTime      @default(now())
+  post        Post?         @relation(fields: [postId], references: [id], onDelete: Cascade)
+  message     InboxMessage? @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, status])
+}
+
+model ApprovalLink {
+  id          String    @id
+  workspaceId String
+  postId      String
+  tokenHash   String    @unique
+  label       String    @default("")
+  expiresAt   DateTime
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  post        Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+}
+
+model CustomAgent {
+  id           String    @id
+  workspaceId  String
+  name         String
+  slug         String
+  description  String    @default("")
+  systemPrompt String
+  tools        String[]  @default([])
+  scopes       String[]  @default([])
+  autonomy     String
+  ceiling      String    @default("approve_to_publish")
+  triggerType  String    @default("manual")
+  cron         String    @default("")
+  enabled      Boolean   @default(true)
+  brandId      String    @default("")
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, slug])
+}
+
+model AgentRun {
+  id          String      @id
+  workspaceId String
+  brandId     String      @default("")
+  agentKey    String
+  autonomy    String
+  scopes      String[]    @default([])
+  status      String
+  model       String      @default("")
+  input       Json
+  output      Json?
+  triggeredBy String      @default("")
+  actorType   String      @default("user")
+  startedAt   DateTime    @default(now())
+  finishedAt  DateTime?
+  steps       AgentStep[]
+
+  @@index([workspaceId, startedAt])
+}
+
+model AgentStep {
+  id        String   @id
+  runId     String
+  index     Int
+  kind      String
+  name      String
+  input     Json
+  output    Json
+  createdAt DateTime @default(now())
+  run       AgentRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+}
+
+model AuditLog {
+  id          String    @id
+  workspaceId String
+  actorType   String
+  actorId     String
+  action      String
+  targetType  String
+  targetId    String    @default("")
+  metadata    Json
+  ip          String    @default("")
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+}
+
+model ApiKey {
+  id          String    @id
+  workspaceId String
+  userId      String
+  name        String
+  prefix      String
+  hash        String    @unique
+  scopes      String[]  @default([])
+  lastUsedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  revokedAt   DateTime?
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Guardrail {
+  id                String    @id
+  workspaceId       String    @unique
+  bannedTopics      String[]  @default([])
+  maxPostsPerDay    Int       @default(12)
+  maxRepliesPerHour Int       @default(20)
+  dailyBudgetCents  Int       @default(500)
+  quietHoursStart   Int       @default(21)
+  quietHoursEnd     Int       @default(7)
+  workspace         Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+model LlmConfig {
+  id          String    @id
+  workspaceId String    @unique
+  provider    String
+  baseUrl     String    @default("")
+  model       String    @default("")
+  apiKeyEnc   String    @default("")
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+model WebhookEndpoint {
+  id          String            @id
+  workspaceId String
+  url         String
+  secretEnc   String
+  events      String[]          @default([])
+  enabled     Boolean           @default(true)
+  createdAt   DateTime          @default(now())
+  workspace   Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  deliveries  WebhookDelivery[]
+}
+
+model WebhookDelivery {
+  id         String          @id
+  endpointId String
+  event      String
+  payload    Json
+  status     String
+  attempts   Int             @default(0)
+  lastError  String          @default("")
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt @default(now())
+  endpoint   WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+}
+
+model Notification {
+  id          String    @id
+  workspaceId String
+  userId      String
+  kind        String
+  title       String
+  body        String
+  href        String    @default("")
+  readAt      DateTime?
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+}
+
+model UsageLedger {
+  id          String    @id
+  workspaceId String
+  kind        String
+  cents       Int
+  note        String    @default("")
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+}

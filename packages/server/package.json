@@ -1,0 +1,24 @@
+{
+  "name": "@postnewsroom/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@postnewsroom/db": "workspace:*",
+    "@postnewsroom/shared": "workspace:*",
+    "bcryptjs": "^2.4.3",
+    "bullmq": "^5.34.5",
+    "ioredis": "^5.4.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "typescript": "^5.7.2"
+  }
+}
