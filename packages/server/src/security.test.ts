@@ -23,6 +23,10 @@ describe("egress", () => {
       return [{ address: "127.0.0.1", family: 4 }];
     });
     const server = http.createServer((req, res) => {
+      if (req.method === "POST") {
+        res.end(req.headers["content-type"] ?? "");
+        return;
+      }
       res.end(req.headers.host ?? "");
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -33,6 +37,11 @@ describe("egress", () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe(`pinned.example:${port}`);
       expect(lookups).toBe(1);
+      const form = new FormData();
+      form.set("file", new Blob([Uint8Array.from([1, 2, 3])], { type: "image/png" }), "dot.png");
+      const posted = await safeFetch(fetch, `http://pinned.example:${port}/upload`, { method: "POST", body: form }, "webhook");
+      expect(posted.status).toBe(200);
+      expect(await posted.text()).toContain("multipart/form-data");
     } finally {
       setEgressResolver(null);
       await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));

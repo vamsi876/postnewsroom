@@ -142,14 +142,25 @@ function pinnedLookup(address: string): NonNullable<http.RequestOptions["lookup"
   };
 }
 
-function pinnedRequest(target: { url: URL; address: string }, init: RequestInit): Promise<Response> {
+async function pinnedBody(body: RequestInit["body"], headers: Headers): Promise<Uint8Array | undefined> {
+  if (body === undefined || body === null) return undefined;
+  if (typeof body === "string") return Buffer.from(body);
+  if (body instanceof Uint8Array) return body;
+  if (typeof FormData !== "undefined" && body instanceof FormData) {
+    const encoded = new Response(body);
+    if (!headers.has("content-type")) {
+      const contentType = encoded.headers.get("content-type");
+      if (contentType) headers.set("content-type", contentType);
+    }
+    return new Uint8Array(await encoded.arrayBuffer());
+  }
+  throw new EgressError("This request body cannot be pinned to an address.");
+}
+
+function pinnedRequest(target: { url: URL; address: string }, init: RequestInit, body: Uint8Array | undefined): Promise<Response> {
   const lib = target.url.protocol === "https:" ? https : http;
   const headers = new Headers(init.headers);
   if (!headers.has("host")) headers.set("host", target.url.host);
-  const body = init.body;
-  if (body !== undefined && body !== null && typeof body !== "string" && !(body instanceof Uint8Array)) {
-    return Promise.reject(new EgressError("This request body cannot be pinned to an address."));
-  }
   return new Promise((resolve, reject) => {
     const req = lib.request(
       {
@@ -181,7 +192,7 @@ function pinnedRequest(target: { url: URL; address: string }, init: RequestInit)
       req.destroy(new Error("The request timed out."));
     });
     req.on("error", reject);
-    if (typeof body === "string" || body instanceof Uint8Array) req.write(body);
+    if (body) req.write(body);
     req.end();
   });
 }
@@ -198,7 +209,7 @@ export async function safeFetch(
   const headers = new Headers(init.headers);
   for (let hop = 0; hop < 3; hop += 1) {
     const response = pin
-      ? await pinnedRequest(current, { ...init, headers, redirect: "manual" })
+      ? await pinnedRequest(current, { ...init, headers, redirect: "manual" }, await pinnedBody(init.body, headers))
       : await fetchImpl(current.url.toString(), { ...init, headers, redirect: "manual" });
     if (response.status < 300 || response.status >= 400) return response;
     const location = response.headers.get("location");
