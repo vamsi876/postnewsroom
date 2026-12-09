@@ -2,7 +2,7 @@
   "name": "postnewsroom",
   "private": true,
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Open-source, agent-first social media management. The display name lives only in packages/shared/src/product.ts.",
   "engines": {
     "node": ">=22"

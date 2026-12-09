@@ -236,7 +236,7 @@ export function createApp() {
     c.json({
       ok: true,
       name: product.name,
-      version: "0.1.0",
+      version: product.version,
       devEncryptionKey: usingDevEncryptionKey(),
     }),
   );
@@ -247,7 +247,7 @@ export function createApp() {
       slug: product.slug,
       tagline: product.tagline,
       pitch: product.pitch,
-      version: "0.1.0",
+      version: product.version,
       providers,
       mcpTools: mcpToolNames,
     }),
@@ -756,7 +756,7 @@ function openApi() {
     openapi: "3.1.0",
     info: {
       title: `${product.name} API`,
-      version: "0.1.0",
+      version: product.version,
       description: `${product.pitch} Cookie sessions use a CSRF header. API keys use Authorization: Bearer nr_… and scopes read, draft, schedule, publish, reply, spend.`,
     },
     paths: Object.fromEntries(apiPaths.filter((path) => path.startsWith("/v1") || path === "/mcp" || path === "/health").map((path) => [path.replace(/:([A-Za-z]+)/g, "{$1}"), { get: { summary: path }, post: { summary: path } }])),

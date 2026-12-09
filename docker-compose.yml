@@ -5,7 +5,7 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: postnewsroom
-      POSTGRES_PASSWORD: postnewsroom
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       POSTGRES_DB: postnewsroom
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -36,14 +36,13 @@ services:
              if [ \"$$SEED_DEMO\" = \"true\" ]; then pnpm --filter @postnewsroom/db exec tsx prisma/seed.ts; fi &&
              pnpm --filter @postnewsroom/api start"
     environment:
-      DATABASE_URL: postgresql://postnewsroom:postnewsroom@postgres:5432/postnewsroom
+      DATABASE_URL: postgresql://postnewsroom:${POSTGRES_PASSWORD}@postgres:5432/postnewsroom
       REDIS_URL: redis://redis:6379
       DATA_DIR: /data
-      ALLOW_DEMO_ACCOUNTS: "true"
-      ALLOW_DEMO_LOGIN: "true"
-      SEED_DEMO: "true"
-      ALLOW_DEFAULT_DB_PASSWORD: "true"
-      APP_URL: http://localhost:3000
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      ALLOW_DEMO_ACCOUNTS: "false"
+      ALLOW_DEMO_LOGIN: "false"
+      SEED_DEMO: "false"
       PORT: "4000"
     volumes:
       - media:/data
@@ -59,11 +58,10 @@ services:
     build: .
     command: sh -c ". /app/scripts/load-encryption-key.sh && pnpm --filter @postnewsroom/worker start"
     environment:
-      DATABASE_URL: postgresql://postnewsroom:postnewsroom@postgres:5432/postnewsroom
+      DATABASE_URL: postgresql://postnewsroom:${POSTGRES_PASSWORD}@postgres:5432/postnewsroom
       REDIS_URL: redis://redis:6379
       DATA_DIR: /data
-      ALLOW_DEMO_ACCOUNTS: "true"
-      ALLOW_DEFAULT_DB_PASSWORD: "true"
+      ALLOW_DEMO_ACCOUNTS: "false"
     volumes:
       - media:/data
     depends_on:

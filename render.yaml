@@ -1,0 +1,89 @@
+# Production blueprint. Demo sign-in is off. Registration stays open only until the first account exists.
+databases:
+  - name: postnewsroom-postgres
+    plan: basic-256mb
+    databaseName: postnewsroom
+    user: postnewsroom
+    postgresMajorVersion: "16"
+
+services:
+  - type: keyvalue
+    name: postnewsroom-redis
+    plan: free
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []
+
+  - type: pserv
+    name: postnewsroom-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerCommand: sh -c "i=0; until pnpm --filter @postnewsroom/db exec prisma migrate deploy; do i=$((i+1)); if [ $i -gt 30 ]; then exit 1; fi; sleep 2; done; pnpm --filter @postnewsroom/api start"
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: postnewsroom-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: postnewsroom-redis
+          property: connectionString
+      - key: TOKEN_ENCRYPTION_KEY
+        generateValue: true
+      - key: DATA_DIR
+        value: /data
+      - key: ALLOW_DEMO_LOGIN
+        value: "false"
+      - key: ALLOW_DEMO_ACCOUNTS
+        value: "false"
+      - key: SEED_DEMO
+        value: "false"
+      - key: APP_URL
+        sync: false
+      - key: TRUST_PROXY
+        value: "true"
+
+  - type: worker
+    name: postnewsroom-worker
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerCommand: pnpm --filter @postnewsroom/worker start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: postnewsroom-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: postnewsroom-redis
+          property: connectionString
+      - key: TOKEN_ENCRYPTION_KEY
+        fromService:
+          type: pserv
+          name: postnewsroom-api
+          envVarKey: TOKEN_ENCRYPTION_KEY
+      - key: DATA_DIR
+        value: /data
+      - key: ALLOW_DEMO_ACCOUNTS
+        value: "false"
+
+  - type: web
+    name: postnewsroom-web
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerCommand: pnpm --filter @postnewsroom/web start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: API_INTERNAL_URL
+        fromService:
+          type: pserv
+          name: postnewsroom-api
+          property: hostport
+      - key: APP_URL
+        sync: false

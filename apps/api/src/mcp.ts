@@ -58,7 +58,7 @@ export async function handleMcp(request: Request, actor: Actor, workspaceId: str
     return rpc(id, {
       protocolVersion: "2025-03-26",
       capabilities: { tools: {} },
-      serverInfo: { name: product.slug, version: "0.1.0" },
+      serverInfo: { name: product.slug, version: product.version },
     });
   }
   if (message.method === "tools/list") {

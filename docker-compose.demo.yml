@@ -1,0 +1,14 @@
+# Local demo only. The default compose file leaves demo sign-in off.
+#   POSTGRES_PASSWORD=postnewsroom docker compose -f docker-compose.yml -f docker-compose.demo.yml up
+services:
+  api:
+    environment:
+      ALLOW_DEMO_ACCOUNTS: "true"
+      ALLOW_DEMO_LOGIN: "true"
+      SEED_DEMO: "true"
+      ALLOW_REGISTRATION: "true"
+      ALLOW_DEFAULT_DB_PASSWORD: "true"
+  worker:
+    environment:
+      ALLOW_DEMO_ACCOUNTS: "true"
+      ALLOW_DEFAULT_DB_PASSWORD: "true"
