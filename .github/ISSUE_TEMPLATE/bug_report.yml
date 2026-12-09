@@ -12,6 +12,13 @@ body:
       label: What you expected
     validations:
       required: true
+  - type: textarea
+    attributes:
+      label: Steps
+      description: What you clicked, and what the page said.
+    validations:
+      required: true
   - type: input
     attributes:
       label: Version or commit
+      placeholder: 0.2.0 or a git SHA
