@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { contentHash } from "./hash";
-import { decidePublishStep, explainHttpFailure, explainUnverified } from "./publish-decision";
+import { decidePublishStep, explainHttpFailure, explainUnverified, retryDisposition } from "./publish-decision";
+import { nextBestSlot } from "./slot";
 import { scoreVoice } from "./voice";
 import { isQuietHour, shiftOutOfQuietHours } from "./quiet";
 import { effectFor, capAutonomy } from "./access";
@@ -33,6 +34,18 @@ describe("publish decisions", () => {
     expect(decidePublishStep({ externalId: "", foundExisting: false, createStartedAt: new Date(), canLookup: false })).toBe("stop_ambiguous");
     expect(decidePublishStep({ externalId: "", foundExisting: false, createStartedAt: new Date(), canLookup: true })).toBe("create");
     expect(decidePublishStep({ externalId: "", foundExisting: false, createStartedAt: null, canLookup: false })).toBe("create");
+  });
+
+  it("does not retry a create the network cannot look up", () => {
+    expect(retryDisposition({ retry: "safe", reachedNetwork: false, canLookup: false })).toBe("requeue");
+    expect(retryDisposition({ retry: "safe", reachedNetwork: true, canLookup: true })).toBe("requeue");
+    expect(retryDisposition({ retry: "safe", reachedNetwork: true, canLookup: false })).toBe("stop");
+    expect(retryDisposition({ retry: "ambiguous", reachedNetwork: true, canLookup: true })).toBe("stop");
+  });
+
+  it("picks the next best hour in the brand timezone", () => {
+    const slot = nextBestSlot([9, 15], "UTC", new Date("2026-12-09T08:00:00Z"));
+    expect(slot.toISOString()).toBe("2026-12-09T09:00:00.000Z");
   });
 
   it("explains failures in plain language", () => {

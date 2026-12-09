@@ -1,7 +1,9 @@
 import { serve } from "@hono/node-server";
 import { product } from "@postnewsroom/shared";
-import { usingDevEncryptionKey } from "@postnewsroom/server";
+import { usingDevEncryptionKey, assertRuntimeSecrets } from "@postnewsroom/server";
 import { createApp } from "./app";
+
+assertRuntimeSecrets();
 
 const port = Number(process.env.PORT ?? process.env.API_PORT ?? 4000);
 const app = createApp();

@@ -24,7 +24,7 @@ The bar is the same one used by projects such as Cal.com, Supabase, and Postiz.
 - Every route calls `gate` (a scope) or `gateSettings` (owner or admin). Public routes are the health check, OpenAPI, auth, and the client approval link.
 - Domain errors use `DomainError` with a stable `code`. Do not throw raw strings from a route.
 - The product name lives in `packages/shared/src/product.ts`.
-- No new dependency without a reason. Do not commit secrets. The development encryption key in Compose is public and must not be reused for real accounts.
+- No new dependency without a reason. Do not commit secrets. Compose generates an encryption key on first boot. The development key in `.env.example` is public and the API refuses to boot in production with it.
 
 ## Changesets
 

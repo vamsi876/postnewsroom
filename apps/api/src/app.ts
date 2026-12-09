@@ -32,6 +32,8 @@ import {
   loginUser,
   logoutToken,
   memoryHit,
+  csrfMatches,
+  requireManager,
   readPublicApproval,
   registerUser,
   retryTarget,
@@ -87,6 +89,7 @@ import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 import type { ZodType } from "zod";
 import { handleMcp, mcpToolNames } from "./mcp";
+import { assertInsideMediaRoot, assertMediaBytes } from "@postnewsroom/server";
 
 type Vars = {
   actor: Actor | null;
@@ -148,15 +151,21 @@ export function createApp() {
     if (error instanceof DomainError) {
       return c.json({ error: { code: error.code, message: error.message } }, error.status as 400);
     }
-    console.error(error);
-    return c.json({ error: { code: "INTERNAL", message: "Something went wrong on the server." } }, 500);
+    const name = error instanceof Error ? error.name : "Error";
+    console.error(JSON.stringify({ code: "INTERNAL", name }));
+    return c.json({ error: { code: "INTERNAL", message: "Something went wrong. Reload and try again." } }, 500);
   });
 
   app.use("*", async (c, next) => {
-    const ip = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || "local";
     const path = c.req.path;
+    const maxBytes = path === "/mcp" || path === "/v1/media" ? 12_000_000 : 1_000_000;
+    const advertised = Number(c.req.header("content-length") ?? "0");
+    if (Number.isFinite(advertised) && advertised > maxBytes) {
+      return c.json({ error: { code: "VALIDATION", message: "That request is too large." } }, 413);
+    }
+    const ip = clientIp(c.req.header("x-forwarded-for"));
     if (path === "/v1/auth/login" || path === "/v1/auth/register" || path === "/v1/auth/demo") {
-      const hit = memoryHit(`auth:${ip}`, 20, 60_000);
+      const hit = memoryHit(`auth:${ip}`, 30, 60_000);
       if (!hit.ok) return c.json({ error: { code: "RATE_LIMIT", message: "Too many sign-in attempts. Wait a minute." } }, 429);
     }
     const header = c.req.header("authorization") ?? "";
@@ -164,6 +173,7 @@ export function createApp() {
     let actor: Actor | null = null;
     let userId = "";
     let authKind: Vars["authKind"] = "none";
+    let csrfHash = "";
     if (bearer.startsWith("nr_")) {
       const key = await userFromApiKey(bearer);
       if (!key) return c.json({ error: { code: "AUTH", message: "That API key is not valid." } }, 401);
@@ -174,10 +184,12 @@ export function createApp() {
     } else {
       const token = getCookie(c, "nr_session");
       if (token) {
-        const user = await userFromToken(token);
-        if (user) {
+        const session = await userFromToken(token);
+        if (session) {
+          const user = session.user;
           userId = user.id;
           authKind = "session";
+          csrfHash = session.csrfHash;
           const memberships = user.memberships;
           const requested = c.req.header("x-workspace-id") || "";
           const membership = memberships.find((item) => item.workspaceId === requested) ?? memberships[0];
@@ -191,17 +203,19 @@ export function createApp() {
     c.set("userId", userId);
     c.set("authKind", authKind);
     if (!c.get("workspaceId")) c.set("workspaceId", "");
+    if (path === "/mcp" && authKind !== "key") {
+      return c.json({ error: { code: "AUTH", message: "MCP needs an API key." } }, 401);
+    }
     const mutating = !["GET", "HEAD", "OPTIONS"].includes(c.req.method);
     const csrfFree =
       path.startsWith("/v1/auth/") ||
       path.startsWith("/v1/public/") ||
-      path === "/mcp" ||
       path === "/health";
     if (mutating && authKind === "session" && !csrfFree) {
       const cookie = getCookie(c, "nr_csrf") ?? "";
       const sent = c.req.header("x-csrf-token") ?? "";
-      if (!cookie || cookie !== sent) {
-        return c.json({ error: { code: "CSRF", message: "Missing or mismatched CSRF token." } }, 403);
+      if (!csrfMatches(cookie, sent, csrfHash)) {
+        return c.json({ error: { code: "CSRF", message: "Reload the page, then try that again." } }, 403);
       }
     }
     if (actor) {
@@ -246,6 +260,7 @@ export function createApp() {
   );
 
   app.post("/mcp", async (c) => {
+    if (c.get("authKind") !== "key") return c.json({ error: { code: "AUTH", message: "MCP needs an API key." } }, 401);
     const actor = c.get("actor");
     if (!actor) return c.json({ error: { code: "AUTH", message: "MCP needs an API key." } }, 401);
     return handleMcp(c.req.raw, actor, c.get("workspaceId"));
@@ -253,6 +268,7 @@ export function createApp() {
 
   app.post("/v1/auth/register", async (c) => {
     const body = await readBody(c, registerSchema);
+    limitEmail(body.email);
     const result = await registerUser(body);
     setSession(c, result.session);
     return c.json({ user: result.user, workspace: result.workspace });
@@ -260,6 +276,7 @@ export function createApp() {
 
   app.post("/v1/auth/login", async (c) => {
     const body = await readBody(c, loginSchema);
+    limitEmail(body.email);
     const result = await loginUser(body.email, body.password);
     setSession(c, result.session);
     return c.json({ user: result.user });
@@ -414,18 +431,19 @@ export function createApp() {
   });
 
   app.post("/v1/media", async (c) => {
-    const { workspaceId } = gate(c, "draft");
+    const { actor, workspaceId } = gate(c, "draft");
     const body = await c.req.parseBody();
     const file = body.file;
     if (!(file instanceof File)) throw new DomainError("VALIDATION", "Attach a file.", 400);
-    if (file.size > 8_000_000) throw new DomainError("VALIDATION", "Files must be 8MB or smaller.", 400);
-    if (!allowedMedia(file.type)) throw new DomainError("VALIDATION", "Upload a JPEG, PNG, WebP, GIF, MP4, or plain text file.", 400);
+    const bytes = Buffer.from(await file.arrayBuffer());
+    assertMediaBytes(file.type || "application/octet-stream", bytes);
     const saved = await saveMedia({
       workspaceId,
       filename: file.name,
       mime: file.type || "application/octet-stream",
-      bytes: Buffer.from(await file.arrayBuffer()),
+      bytes,
       alt: typeof body.alt === "string" ? body.alt.slice(0, 300) : "",
+      actor,
     });
     return c.json(saved, 201);
   });
@@ -433,9 +451,14 @@ export function createApp() {
     const { workspaceId } = gate(c, "read");
     const media = await prisma.mediaAsset.findFirst({ where: { id: c.req.param("id"), workspaceId } });
     if (!media) return c.json({ error: { code: "NOT_FOUND", message: "File not found." } }, 404);
-    const stream = createReadStream(media.path);
+    const stream = createReadStream(assertInsideMediaRoot(media.path));
+    const disposition = media.mime.startsWith("text/") ? "attachment" : "inline";
     return new Response(Readable.toWeb(stream) as ReadableStream, {
-      headers: { "content-type": media.mime, "x-content-type-options": "nosniff" },
+      headers: {
+        "content-type": media.mime,
+        "x-content-type-options": "nosniff",
+        "content-disposition": `${disposition}; filename="${media.filename.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80)}"`,
+      },
     });
   });
 
@@ -574,8 +597,8 @@ export function createApp() {
     return c.json(await createWebhook(workspaceId, actor, body.url, body.events), 201);
   });
   app.post("/v1/webhooks/deliver", async (c) => {
-    gateSettings(c);
-    return c.json({ delivered: await deliverPendingWebhooks() });
+    const { workspaceId } = gateSettings(c);
+    return c.json({ delivered: await deliverPendingWebhooks(fetch, workspaceId) });
   });
 
   app.get("/v1/members", async (c) => {
@@ -612,10 +635,9 @@ function gateSettings(c: {
   get(key: "actor"): Actor | null;
   get(key: "workspaceId"): string;
 }): { actor: Actor; workspaceId: string } {
-  const { actor, workspaceId } = gate(c, "read");
-  const allowed = actor.type === "api_key" ? actor.scopes.includes("publish") : actor.role === "OWNER" || actor.role === "ADMIN";
-  if (!allowed) throw new DomainError("FORBIDDEN", "Only an owner or admin can change the masthead.", 403);
-  return { actor, workspaceId };
+  const gated = gate(c, "read");
+  requireManager(gated.actor);
+  return gated;
 }
 
 async function readBody<T>(c: { req: { json: () => Promise<unknown> } }, schema: ZodType<T>): Promise<T> {
@@ -655,8 +677,17 @@ function normalizeVoice(voice: {
   };
 }
 
-function allowedMedia(mime: string): boolean {
-  return ["image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4", "text/plain"].includes(mime);
+function clientIp(header: string | undefined): string {
+  if (process.env.TRUST_PROXY === "true" && header) {
+    const parts = header.split(",").map((part) => part.trim()).filter(Boolean);
+    return parts[parts.length - 1] ?? "local";
+  }
+  return "local";
+}
+
+function limitEmail(email: string): void {
+  const hit = memoryHit(`auth-email:${email.toLowerCase()}`, 8, 60_000);
+  if (!hit.ok) throw new DomainError("RATE_LIMIT", "Too many attempts for that email. Wait a minute.", 429);
 }
 
 function mustWorkspace(c: {
@@ -671,8 +702,9 @@ function mustWorkspace(c: {
 
 function setSession(c: { header: (name: string, value: string) => void }, session: { token: string; csrf: string }) {
   const secure = (process.env.APP_URL ?? "").startsWith("https");
-  setCookie(c as never, "nr_session", session.token, { httpOnly: true, sameSite: "Lax", path: "/", secure });
-  setCookie(c as never, "nr_csrf", session.csrf, { httpOnly: false, sameSite: "Lax", path: "/", secure });
+  const maxAge = 30 * 24 * 60 * 60;
+  setCookie(c as never, "nr_session", session.token, { httpOnly: true, sameSite: "Lax", path: "/", secure, maxAge });
+  setCookie(c as never, "nr_csrf", session.csrf, { httpOnly: false, sameSite: "Lax", path: "/", secure, maxAge });
 }
 
 function openApi() {

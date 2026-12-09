@@ -23,6 +23,7 @@ model Session {
   id        String   @id
   userId    String
   tokenHash String   @unique
+  csrfHash  String   @default("")
   expiresAt DateTime
   createdAt DateTime @default(now())
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -184,6 +185,7 @@ model PostTarget {
   post            Post          @relation(fields: [postId], references: [id], onDelete: Cascade)
   account         SocialAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
 
+  @@unique([postId, accountId])
   @@index([status, nextAttemptAt])
 }
 
@@ -395,6 +397,7 @@ model WebhookDelivery {
   attempts   Int             @default(0)
   lastError  String          @default("")
   createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt @default(now())
   endpoint   WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
 
   @@index([status])

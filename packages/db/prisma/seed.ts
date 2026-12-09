@@ -20,12 +20,12 @@ async function main() {
   const passwordHash = await bcrypt.hash("pilot-demo", 10);
   const ava = await prisma.user.upsert({
     where: { email: "ava@northwind.studio" },
-    update: { name: "Ava Raman", passwordHash },
+    update: { name: "Ava Raman" },
     create: { id: "usr_ava", email: "ava@northwind.studio", name: "Ava Raman", passwordHash },
   });
   const leo = await prisma.user.upsert({
     where: { email: "leo@northwind.studio" },
-    update: { name: "Leo Park", passwordHash },
+    update: { name: "Leo Park" },
     create: { id: "usr_leo", email: "leo@northwind.studio", name: "Leo Park", passwordHash },
   });
 
@@ -45,12 +45,12 @@ async function main() {
   });
   await prisma.membership.upsert({
     where: { workspaceId_userId: { workspaceId: "ws_northwind", userId: ava.id } },
-    update: { role: "OWNER" },
+    update: {},
     create: { id: "mem_ava", workspaceId: "ws_northwind", userId: ava.id, role: "OWNER" },
   });
   await prisma.membership.upsert({
     where: { workspaceId_userId: { workspaceId: "ws_northwind", userId: leo.id } },
-    update: { role: "ANALYST" },
+    update: {},
     create: { id: "mem_leo", workspaceId: "ws_northwind", userId: leo.id, role: "ANALYST" },
   });
   await prisma.guardrail.upsert({
@@ -69,13 +69,13 @@ async function main() {
   });
   await prisma.llmConfig.upsert({
     where: { workspaceId: "ws_northwind" },
-    update: { provider: "demo" },
+    update: {},
     create: { id: "llm_northwind", workspaceId: "ws_northwind", provider: "demo", model: "demo" },
   });
 
   await prisma.brand.upsert({
     where: { workspaceId_slug: { workspaceId: "ws_northwind", slug: "northwind-coffee" } },
-    update: { voice },
+    update: {},
     create: {
       id: "br_coffee",
       workspaceId: "ws_northwind",
@@ -115,7 +115,7 @@ async function main() {
   for (const [id, provider, handle, health, detail] of wires) {
     await prisma.socialAccount.upsert({
       where: { id },
-      update: { health, healthDetail: detail },
+      update: {},
       create: {
         id,
         brandId: "br_coffee",
@@ -202,7 +202,7 @@ async function main() {
     });
     await prisma.post.upsert({
       where: { id: story.id },
-      update: { status: story.status, scheduledAt: day(story.offset, story.hour), contentHash: hash },
+      update: {},
       create: {
         id: story.id,
         brandId: "br_coffee",
@@ -244,6 +244,27 @@ async function main() {
             : "",
           errorCode: needs ? "UNVERIFIED" : "",
           createStartedAt: needs ? day(0, 17) : null,
+        },
+      });
+    }
+    if (story.status === "SCHEDULED" || story.status === "PUBLISHED") {
+      await prisma.approval.upsert({
+        where: { id: `apr_seed_${story.id}` },
+        update: {},
+        create: {
+          id: `apr_seed_${story.id}`,
+          workspaceId: "ws_northwind",
+          brandId: "br_coffee",
+          kind: "POST",
+          status: "APPROVED",
+          required: true,
+          postId: story.id,
+          contentHash: hash,
+          snapshot: { title: story.title },
+          requestedBy: ava.id,
+          decidedBy: ava.id,
+          decidedAt: day(story.offset, story.hour),
+          note: "Seeded as already approved for this exact text.",
         },
       });
     }
@@ -296,7 +317,7 @@ async function main() {
   const replyBody = "That is on us. If the order number is not already in this thread, send it and we will ship a replacement today.";
   await prisma.inboxMessage.upsert({
     where: { id: "msg_ship_draft" },
-    update: { body: replyBody },
+    update: {},
     create: {
       id: "msg_ship_draft",
       threadId: "thr_ship",
@@ -308,7 +329,7 @@ async function main() {
   });
   await prisma.approval.upsert({
     where: { id: "apr_ship" },
-    update: { contentHash: sha256(replyBody) },
+    update: {},
     create: {
       id: "apr_ship",
       workspaceId: "ws_northwind",
@@ -415,7 +436,7 @@ async function main() {
     },
   });
 
-  console.log("Seeded the Northwind newsroom. Sign in as ava@northwind.studio / pilot-demo");
+  console.log("Seeded the Northwind newsroom. Demo sign-in is ava@northwind.studio when ALLOW_DEMO_LOGIN=true.");
 }
 
 main()

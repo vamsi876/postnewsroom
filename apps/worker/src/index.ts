@@ -1,7 +1,9 @@
 import { Queue, Worker } from "bullmq";
 import IORedis from "ioredis";
 import { product } from "@postnewsroom/shared";
-import { deliverPendingWebhooks, publishDue, runDueAgents } from "@postnewsroom/server";
+import { deliverPendingWebhooks, publishDue, runDueAgents, assertRuntimeSecrets } from "@postnewsroom/server";
+
+assertRuntimeSecrets();
 
 const redisUrl = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
 const connection = new IORedis(redisUrl, { maxRetriesPerRequest: null });

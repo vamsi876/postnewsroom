@@ -42,7 +42,7 @@ export const accountSchema = z.object({
   demo: z.boolean().optional(),
   handle: text(80).optional(),
   displayName: text(80).optional(),
-  credentials: z.record(z.string().max(4000)).optional(),
+  credentials: z.record(z.string(), z.string().max(4000)).optional(),
   tokenExpiresAt: z.string().datetime().nullable().optional(),
 });
 
@@ -88,7 +88,7 @@ export const customAgentSchema = z.object({
 });
 export const runAgentSchema = z.object({
   brandId: id.optional(),
-  payload: z.record(z.unknown()).optional(),
+  payload: z.record(z.string(), z.unknown()).optional(),
   autonomy: z.enum(["suggest", "approve_to_publish", "autonomous"]).optional(),
   idea: text(2000).optional(),
   goal: text(2000).optional(),

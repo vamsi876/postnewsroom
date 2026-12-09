@@ -24,5 +24,6 @@ export {
   type Autonomy,
 } from "./access";
 export { scoreVoice, emptyVoice, type VoiceProfile, type VoiceScore } from "./voice";
+export { nextBestSlot } from "./slot";
 export { agentRoster, agentSpec, type AgentSpec, type AgentStatus } from "./agents";
 export { shortHash } from "./hash-label";

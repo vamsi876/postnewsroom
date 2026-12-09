@@ -2,6 +2,7 @@ import { product, type Scope } from "@postnewsroom/shared";
 import {
   addReplyDraft,
   analyticsOverview,
+  assertMediaBytes,
   createPost,
   findOpenSlot,
   getPost,
@@ -90,7 +91,7 @@ async function callTool(name: string, args: Record<string, unknown>, actor: Acto
     case "list_posts":
       return listPosts(workspaceId, { brandId: stringArg(args.brandId) });
     case "find_open_slot":
-      return { slot: await findOpenSlot(String(args.brandId)) };
+      return { slot: await findOpenSlot(workspaceId, String(args.brandId)) };
     case "create_draft": {
       const draft = parse(postCreateSchema, args);
       return createPost({ workspaceId, actor, ...draft });
@@ -127,8 +128,8 @@ async function callTool(name: string, args: Record<string, unknown>, actor: Acto
         args,
       );
       const bytes = Buffer.from(file.data_base64, "base64");
-      if (bytes.length > 8_000_000) throw new Error("Files must be 8MB or smaller.");
-      return saveMedia({ workspaceId, filename: file.filename, mime: file.mime, bytes, alt: file.alt ?? "" });
+      assertMediaBytes(file.mime, bytes);
+      return saveMedia({ workspaceId, filename: file.filename, mime: file.mime, bytes, alt: file.alt ?? "", actor });
     }
     case "list_inbox":
       return listInbox(workspaceId, stringArg(args.brandId));

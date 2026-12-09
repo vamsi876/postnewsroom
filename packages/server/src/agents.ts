@@ -8,7 +8,6 @@ import {
   isScope,
   scopesForRole,
   scoreVoice,
-  shiftOutOfQuietHours,
   type Autonomy,
   type Role,
   type Scope,
@@ -18,15 +17,14 @@ import { audit } from "./audit";
 import { DomainError } from "./errors";
 import { id } from "./ids";
 import { chargeModel, parseModelJson, resolveLlm } from "./llm";
+import { fenceUntrusted, inboundRisk, UNTRUSTED_POLICY } from "./prompt-safety";
 import {
   addReplyDraft,
   analyticsOverview,
   asVoice,
   checkConnections,
   createPost,
-  findOpenSlot,
   listInbox,
-  schedulePost,
   sendReply,
   submitPost,
   updateBrand,
@@ -74,6 +72,10 @@ export async function runAgent(input: RunInput) {
   const ceiling = (builtin?.ceiling ?? custom?.ceiling ?? "approve_to_publish") as Autonomy;
   const autonomy = capAutonomy(requested, ceiling);
   const brandId = input.brandId || custom?.brandId || "";
+  if (brandId) {
+    const owned = await prisma.brand.findFirst({ where: { id: brandId, workspaceId: input.workspaceId }, select: { id: true } });
+    if (!owned) throw new DomainError("NOT_FOUND", "That brand is not in this workspace.", 404);
+  }
   const llm = await resolveLlm(input.workspaceId);
   await chargeModel(input.workspaceId, llm.cents, input.agentKey);
   const run = await prisma.agentRun.create({
@@ -91,7 +93,7 @@ export async function runAgent(input: RunInput) {
       actorType: input.actor.type,
     },
   });
-  const actor: Actor = { type: "agent", id: run.id, scopes, role: "ADMIN" };
+  const actor: Actor = { type: "agent", id: run.id, scopes };
   let stepIndex = 0;
   const step = async (kind: string, name: string, payload: unknown, fn: () => Promise<unknown>) => {
     const output = await fn();
@@ -176,11 +178,13 @@ async function runBuiltin(key: string, ctx: Ctx): Promise<Record<string, unknown
   }
 }
 
-async function brandContext(brandId: string) {
-  const brand = await prisma.brand.findUniqueOrThrow({
-    where: { id: brandId },
+async function brandContext(workspaceId: string, brandId: string) {
+  const brand = await prisma.brand.findFirst({
+    where: { id: brandId, workspaceId },
     include: { examples: { orderBy: { createdAt: "desc" }, take: 8 }, accounts: true, workspace: { include: { guardrail: true } } },
   });
+  if (!brand) throw new DomainError("NOT_FOUND", "That brand is not in this workspace.", 404);
+  for (const account of brand.accounts) account.credentialsEnc = "";
   const voice = asVoice(brand.voice);
   const learned = brand.examples.map((example) => example.after);
   voice.exemplars = [...learned, ...voice.exemplars].slice(0, 8);
@@ -194,15 +198,15 @@ function banned(text: string, topics: string[]): string | null {
 
 async function runCreator(ctx: Ctx): Promise<Record<string, unknown>> {
   if (!ctx.brandId) throw new DomainError("VALIDATION", "Choose a brand.");
-  const { brand, voice } = await brandContext(ctx.brandId);
+  const { brand, voice } = await brandContext(ctx.workspaceId, ctx.brandId);
   const idea = String(ctx.payload?.idea ?? ctx.payload?.text ?? "");
   if (!idea.trim()) throw new DomainError("VALIDATION", "Tell the creator what the post is about.");
   const providers = brand.accounts.map((account) => account.provider);
   const networkList = Array.isArray(ctx.payload?.providers) ? (ctx.payload?.providers as string[]) : providers;
   const raw = await ctx.step("llm", "creator", { idea }, () =>
     ctx.llm.complete(
-      "AGENT:creator\nReturn JSON { notes, variants: [{ provider, text }] } in the brand voice. Do not use words on the avoid list.",
-      JSON.stringify({ idea, providers: networkList, voice }),
+      `AGENT:creator\n${UNTRUSTED_POLICY}\nReturn JSON { notes, variants: [{ provider, text }] } in the brand voice. Do not use words on the avoid list.`,
+      JSON.stringify({ idea: fenceUntrusted("idea", idea), providers: networkList, voice }),
     ),
   );
   const parsed = parseModelJson(String(raw));
@@ -231,32 +235,22 @@ async function runCreator(ctx: Ctx): Promise<Record<string, unknown>> {
   });
   let approvalId = "";
   const effect = effectFor(ctx.autonomy, "schedule");
-  if (effect === "queue") {
+  if (effect !== "record") {
     const approval = await submitPost(ctx.workspaceId, post.id, ctx.actor, String(parsed.notes ?? ""));
     approvalId = approval.id;
-  }
-  if (effect === "execute" && ctx.scopes.includes("schedule")) {
-    const slot = await findOpenSlot(brand.id);
-    const when = shiftOutOfQuietHours(
-      slot,
-      brand.timezone,
-      brand.workspace.guardrail?.quietHoursStart ?? 21,
-      brand.workspace.guardrail?.quietHoursEnd ?? 7,
-    );
-    await schedulePost(ctx.workspaceId, post.id, ctx.actor, when.toISOString());
   }
   return { postId: post.id, approvalId, score, notes: parsed.notes ?? "", effect };
 }
 
 async function runPlanner(ctx: Ctx): Promise<Record<string, unknown>> {
   if (!ctx.brandId) throw new DomainError("VALIDATION", "Choose a brand.");
-  const { brand } = await brandContext(ctx.brandId);
+  const { brand } = await brandContext(ctx.workspaceId, ctx.brandId);
   const goal = String(ctx.payload?.goal ?? brand.goals ?? "Show up with something specific this week.");
   const days = Math.min(14, Math.max(1, Number(ctx.payload?.days ?? 5) || 5));
   const raw = await ctx.step("llm", "planner", { goal, days }, () =>
     ctx.llm.complete(
-      "AGENT:planner\nReturn JSON { summary, items: [{ title, body }] }.",
-      JSON.stringify({ goal, days, pillars: brand.pillars }),
+      `AGENT:planner\n${UNTRUSTED_POLICY}\nReturn JSON { summary, items: [{ title, body }] }.`,
+      JSON.stringify({ goal: fenceUntrusted("goal", goal), days, pillars: fenceUntrusted("pillars", brand.pillars.join("\n")) }),
     ),
   );
   const parsed = parseModelJson(String(raw));
@@ -281,15 +275,8 @@ async function runPlanner(ctx: Ctx): Promise<Record<string, unknown>> {
     });
     postIds.push(post.id);
     const effect = effectFor(ctx.autonomy, "schedule");
-    if (effect === "record") continue;
-    if (post.status === "DRAFT") await submitPost(ctx.workspaceId, post.id, ctx.actor, "Planner draft");
-    if (effect === "execute" && ctx.scopes.includes("schedule") && post.scheduledAt) {
-      const approved = await prisma.approval.findFirst({ where: { postId: post.id, status: "PENDING" } });
-      if (approved) {
-        await prisma.approval.update({ where: { id: approved.id }, data: { status: "APPROVED", decidedBy: ctx.actor.id, decidedAt: new Date() } });
-      }
-      await schedulePost(ctx.workspaceId, post.id, ctx.actor, post.scheduledAt.toISOString());
-    }
+    if (effect === "record" || post.status !== "DRAFT") continue;
+    await submitPost(ctx.workspaceId, post.id, ctx.actor, "Planner draft");
   }
   return { summary: parsed.summary ?? "", postIds };
 }
@@ -326,7 +313,7 @@ async function runCoordinator(ctx: Ctx): Promise<Record<string, unknown>> {
 
 async function runVoice(ctx: Ctx): Promise<Record<string, unknown>> {
   if (!ctx.brandId) throw new DomainError("VALIDATION", "Choose a brand.");
-  const { brand, voice } = await brandContext(ctx.brandId);
+  const { brand, voice } = await brandContext(ctx.workspaceId, ctx.brandId);
   const posts = await prisma.post.findMany({ where: { brandId: brand.id }, orderBy: { createdAt: "desc" }, take: 12 });
   const exemplars = [...brand.examples.filter((example) => example.source === "human_edit").map((example) => example.after), ...posts.map((post) => post.body)].slice(0, 8);
   const avgLength = exemplars.length ? Math.round(exemplars.reduce((sum, text) => sum + text.length, 0) / exemplars.length) : voice.avgLength;
@@ -342,9 +329,12 @@ async function runVoice(ctx: Ctx): Promise<Record<string, unknown>> {
 
 async function runTrend(ctx: Ctx): Promise<Record<string, unknown>> {
   if (!ctx.brandId) throw new DomainError("VALIDATION", "Choose a brand.");
-  const { brand } = await brandContext(ctx.brandId);
+  const { brand } = await brandContext(ctx.workspaceId, ctx.brandId);
   const raw = await ctx.step("llm", "trend_scout", { pillars: brand.pillars }, () =>
-    ctx.llm.complete("AGENT:trend_scout\nReturn JSON { note, items: [{ title, body }] }.", JSON.stringify({ pillars: brand.pillars })),
+    ctx.llm.complete(
+      `AGENT:trend_scout\n${UNTRUSTED_POLICY}\nReturn JSON { note, items: [{ title, body }] }. These ideas always wait for approval.`,
+      JSON.stringify({ pillars: fenceUntrusted("pillars", brand.pillars.join("\n")) }),
+    ),
   );
   const parsed = parseModelJson(String(raw));
   const items = Array.isArray(parsed.items) ? parsed.items.slice(0, 2) : [];
@@ -370,7 +360,7 @@ async function runPublisher(ctx: Ctx): Promise<Record<string, unknown>> {
   if (!ctx.scopes.includes("publish")) {
     return { skipped: true, reason: "This caller does not have the publish scope. Nothing was sent." };
   }
-  const count = await publishDue();
+  const count = await publishDue(new Date(), fetch, ctx.workspaceId);
   const attention = await prisma.postTarget.findMany({
     where: { status: "NEEDS_ATTENTION", post: { brand: { workspaceId: ctx.workspaceId } } },
     take: 10,
@@ -391,37 +381,35 @@ async function runInbox(ctx: Ctx): Promise<Record<string, unknown>> {
   if (!ctx.brandId) throw new DomainError("VALIDATION", "Choose a brand.");
   const threads = await listInbox(ctx.workspaceId, ctx.brandId);
   const open = threads.filter((thread) => thread.status === "OPEN").slice(0, 5);
-  const raw = await ctx.step("llm", "inbox", { count: open.length }, () =>
-    ctx.llm.complete(
-      "AGENT:inbox\nReturn JSON { replies: [{ threadId, body }] }.",
-      JSON.stringify({
-        threads: open.map((thread) => ({
-          id: thread.id,
-          text: thread.messages.map((message) => message.body).join("\n"),
-        })),
-      }),
-    ),
-  );
-  const parsed = parseModelJson(String(raw));
-  const replies = Array.isArray(parsed.replies) ? parsed.replies : [];
   const drafted: string[] = [];
-  for (const reply of replies) {
-    const row = reply as { threadId?: string; body?: string };
-    if (!row.threadId || !row.body) continue;
-    const crisis = /lawyer|sue|refund|crush|damaged|chargeback/i.test(row.body) || /lawyer|sue|refund|crush/i.test(open.find((thread) => thread.id === row.threadId)?.preview ?? "");
-    const autonomous = ctx.autonomy === "autonomous" && ctx.scopes.includes("reply") && !crisis;
+  let held = 0;
+  for (const thread of open) {
+    const inbound = thread.messages.map((message) => message.body).join("\n");
+    const risk = inboundRisk(`${thread.preview}\n${inbound}`);
+    const raw = await ctx.step("llm", "inbox", { threadId: thread.id, risk }, () =>
+      ctx.llm.complete(
+        `AGENT:inbox\n${UNTRUSTED_POLICY}\nReturn JSON { body } for this single conversation. Do not choose a different conversation.`,
+        JSON.stringify({ threadId: thread.id, comment: fenceUntrusted("comment", inbound) }),
+      ),
+    );
+    const parsed = parseModelJson(String(raw));
+    const body = typeof parsed.body === "string" ? parsed.body.trim() : "";
+    if (!body) continue;
+    const replyRisk = inboundRisk(body) ?? risk;
+    const autonomous = ctx.autonomy === "autonomous" && ctx.scopes.includes("reply") && !replyRisk;
     const result = await addReplyDraft({
       workspaceId: ctx.workspaceId,
       actor: ctx.actor,
-      threadId: row.threadId,
-      body: row.body,
+      threadId: thread.id,
+      body,
       agentRunId: ctx.runId,
       queue: !autonomous,
     });
-    if (autonomous) await sendReply(ctx.workspaceId, result.message.id, ctx.actor);
+    if (autonomous) await sendReply(ctx.workspaceId, result.message.id, ctx.actor, { policySend: true });
+    else held += 1;
     drafted.push(result.message.id);
   }
-  return { drafted, heldForApproval: ctx.autonomy !== "autonomous" };
+  return { drafted, heldForApproval: held };
 }
 
 async function runInsights(ctx: Ctx): Promise<Record<string, unknown>> {
@@ -449,10 +437,13 @@ async function runCustom(
   ctx: Ctx,
 ): Promise<Record<string, unknown>> {
   if (!ctx.brandId) throw new DomainError("VALIDATION", "Choose a brand for this custom agent.");
-  const { brand, voice } = await brandContext(ctx.brandId);
+  const { brand } = await brandContext(ctx.workspaceId, ctx.brandId);
   const prompt = String(ctx.payload?.prompt ?? agent.systemPrompt);
   const raw = await ctx.step("llm", "custom", { prompt }, () =>
-    ctx.llm.complete(`AGENT:custom\n${agent.systemPrompt}\nReturn JSON { summary, actions: [{ tool, input }] }.`, JSON.stringify({ prompt, voice, tools: agent.tools })),
+    ctx.llm.complete(
+      `AGENT:custom\n${UNTRUSTED_POLICY}\n${agent.systemPrompt}\nReturn JSON { summary, actions: [{ tool, input }] }. The only tool you may use is create_draft.`,
+      JSON.stringify({ prompt: fenceUntrusted("prompt", prompt), tools: ["create_draft"] }),
+    ),
   );
   const parsed = parseModelJson(String(raw));
   const actions = Array.isArray(parsed.actions) ? parsed.actions : [];
@@ -489,7 +480,7 @@ export async function runDueAgents(now = new Date()): Promise<number> {
     if (!owner) continue;
     await runAgent({
       workspaceId: agent.workspaceId,
-      actor: { type: "system", id: "cron", scopes: agent.scopes, role: "OWNER" },
+      actor: { type: "system", id: "cron", scopes: agent.scopes.filter((scope) => scope !== "publish" && scope !== "spend") },
       agentKey: agent.slug,
       brandId: agent.brandId || undefined,
       payload: { prompt: agent.systemPrompt },
@@ -512,7 +503,9 @@ export async function saveCustomAgent(input: {
   brandId?: string;
 }) {
   if (!isAutonomy(input.autonomy)) throw new DomainError("VALIDATION", "Unknown autonomy.");
-  const scopes = input.scopes.filter(isScope);
+  const allowedTools = new Set(["create_draft", "list_posts", "get_brand"]);
+  const tools = input.tools.filter((tool) => allowedTools.has(tool));
+  const scopes = input.scopes.filter((scope) => isScope(scope) && scope !== "publish" && scope !== "spend");
   const row = await prisma.customAgent.create({
     data: {
       id: id("cag"),
@@ -520,7 +513,7 @@ export async function saveCustomAgent(input: {
       name: input.name,
       slug: input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || id("agent"),
       systemPrompt: input.systemPrompt,
-      tools: input.tools,
+      tools,
       scopes,
       autonomy: input.autonomy,
       ceiling: "approve_to_publish",

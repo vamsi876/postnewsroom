@@ -8,6 +8,7 @@ export { blueskyRkey, sha256, id } from "./ids";
 export { simplePdf } from "./pdf";
 export { signWebhook, deliverPendingWebhooks } from "./webhooks";
 export { demoCreateCount, resetDemoLedger, blueskyAdapter } from "./providers";
+export { assertInsideMediaRoot, assertMediaBytes } from "./media";
 export { publishTarget, publishDue, retryTarget } from "./publish";
 export { runAgent, listRoster, saveCustomAgent, runDueAgents } from "./agents";
 export * from "./domain";

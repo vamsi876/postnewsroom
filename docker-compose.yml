@@ -26,26 +26,28 @@ services:
   api:
     build: .
     command: >
-      sh -c "i=0;
+      sh -c ". /app/scripts/load-encryption-key.sh leader &&
+             i=0;
              until pnpm --filter @postnewsroom/db exec prisma migrate deploy; do
                i=$$((i+1));
                if [ $$i -gt 20 ]; then exit 1; fi;
                sleep 2;
              done;
-             pnpm --filter @postnewsroom/db exec tsx prisma/seed.ts &&
+             if [ \"$$SEED_DEMO\" = \"true\" ]; then pnpm --filter @postnewsroom/db exec tsx prisma/seed.ts; fi &&
              pnpm --filter @postnewsroom/api start"
     environment:
       DATABASE_URL: postgresql://postnewsroom:postnewsroom@postgres:5432/postnewsroom
       REDIS_URL: redis://redis:6379
-      TOKEN_ENCRYPTION_KEY: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       DATA_DIR: /data
       ALLOW_DEMO_ACCOUNTS: "true"
+      ALLOW_DEMO_LOGIN: "true"
+      SEED_DEMO: "true"
       APP_URL: http://localhost:3000
       PORT: "4000"
     volumes:
       - media:/data
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -54,11 +56,10 @@ services:
 
   worker:
     build: .
-    command: pnpm --filter @postnewsroom/worker start
+    command: sh -c ". /app/scripts/load-encryption-key.sh && pnpm --filter @postnewsroom/worker start"
     environment:
       DATABASE_URL: postgresql://postnewsroom:postnewsroom@postgres:5432/postnewsroom
       REDIS_URL: redis://redis:6379
-      TOKEN_ENCRYPTION_KEY: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       DATA_DIR: /data
       ALLOW_DEMO_ACCOUNTS: "true"
     volumes:
@@ -76,7 +77,7 @@ services:
       API_INTERNAL_URL: http://api:4000
       PORT: "3000"
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       - api
 

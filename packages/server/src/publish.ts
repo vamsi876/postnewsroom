@@ -6,6 +6,7 @@ import {
   explainUnverified,
   providerLength,
   providerSpec,
+  retryDisposition,
   type ProviderId,
 } from "@postnewsroom/shared";
 import { audit } from "./audit";
@@ -138,6 +139,20 @@ export async function publishTarget(
   }
 
   const credentials = fresh.account.isDemo ? {} : decryptJson(fresh.account.credentialsEnc);
+  const approved = await prisma.approval.findFirst({
+    where: { postId: fresh.postId, kind: "POST", status: "APPROVED", contentHash: fresh.post.contentHash },
+  });
+  if (!approved) {
+    return markAttention(
+      fresh,
+      {
+        code: "APPROVAL_REQUIRED",
+        reason: "This exact draft has no approval, so nothing was sent.",
+        fix: "Submit the current text for approval. An older approval does not cover an edit.",
+      },
+      publishActor,
+    );
+  }
   if (fresh.account.externalId && !credentials.externalId && !credentials.authorUrn) {
     credentials.externalId = fresh.account.externalId;
     if (fresh.provider === "linkedin") credentials.authorUrn = fresh.account.externalId;
@@ -192,27 +207,7 @@ export async function publishTarget(
         });
       } catch (error) {
         const failure = error instanceof ProviderRequestError ? error.failure : explainAmbiguous(spec?.label ?? fresh.provider);
-        if (failure.retry === "safe") {
-          await prisma.postTarget.update({
-            where: { id: fresh.id },
-            data: {
-              status: fresh.attempts >= 4 ? "NEEDS_ATTENTION" : "QUEUED",
-              createStartedAt: null,
-              nextAttemptAt: new Date(Date.now() + backoffMs(fresh.attempts)),
-              lastError: failure.reason,
-              errorCode: failure.code,
-              suggestedFix: failure.fix,
-            },
-          });
-          if (fresh.attempts >= 4) {
-            return markAttention(fresh, failure, publishActor);
-          }
-          return { status: "QUEUED", reason: failure.reason };
-        }
-        if (!failure.reachedNetwork) {
-          await prisma.postTarget.update({ where: { id: fresh.id }, data: { createStartedAt: null } });
-        }
-        return markAttention(fresh, failure, publishActor);
+        return settleFailure(fresh, failure, adapter.canLookup, publishActor);
       }
     }
 
@@ -264,20 +259,56 @@ export async function publishTarget(
         : {
             code: "UPSTREAM",
             reason: error instanceof Error ? error.message : "The publisher failed.",
-            fix: "Read the audit log, then retry only if no public post exists.",
+            fix: "Read the activity log, then retry only if no public post exists.",
             retry: "ambiguous" as const,
             reachedNetwork: true,
           };
-    return markAttention(fresh, failure, publishActor);
+    return settleFailure(fresh, failure, adapter.canLookup, publishActor);
   }
+}
+
+async function settleFailure(
+  target: TargetRecord,
+  failure: { code: string; reason: string; fix: string; retry: "safe" | "ambiguous" | "terminal"; reachedNetwork: boolean },
+  canLookup: boolean,
+  publishActor: Actor,
+) {
+  const disposition = retryDisposition({ retry: failure.retry, reachedNetwork: failure.reachedNetwork, canLookup });
+  if (disposition === "requeue" && target.attempts < 4) {
+    await prisma.postTarget.update({
+      where: { id: target.id },
+      data: {
+        status: "QUEUED",
+        createStartedAt: failure.reachedNetwork ? target.createStartedAt ?? new Date() : null,
+        nextAttemptAt: new Date(Date.now() + backoffMs(target.attempts)),
+        lastError: failure.reason,
+        errorCode: failure.code,
+        suggestedFix: failure.fix,
+      },
+    });
+    return { status: "QUEUED" as const, reason: failure.reason };
+  }
+  if (failure.retry === "safe" && failure.reachedNetwork && !canLookup) {
+    return markAttention(
+      target,
+      {
+        ...failure,
+        code: "AMBIGUOUS",
+        reason: `${failure.reason} This network cannot be searched, so it was not sent again.`,
+        fix: "Check the account. Retry only after you confirm the post is missing.",
+      },
+      publishActor,
+    );
+  }
+  return markAttention(target, failure, publishActor);
 }
 
 function backoffMs(attempts: number): number {
   return Math.min(15 * 60 * 1000, 5_000 * 2 ** Math.max(0, attempts - 1));
 }
 
-export async function publishDue(now = new Date(), fetchImpl: typeof fetch = fetch): Promise<number> {
-  const stuckBefore = new Date(now.getTime() - 2 * 60 * 1000);
+export async function publishDue(now = new Date(), fetchImpl: typeof fetch = fetch, workspaceId?: string): Promise<number> {
+  const stuckBefore = new Date(now.getTime() - 10 * 60 * 1000);
   await prisma.postTarget.updateMany({
     where: { status: "PUBLISHING", updatedAt: { lt: stuckBefore } },
     data: { status: "QUEUED" },
@@ -286,7 +317,11 @@ export async function publishDue(now = new Date(), fetchImpl: typeof fetch = fet
     where: {
       status: { in: ["PENDING", "QUEUED"] },
       OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
-      post: { status: { in: ["SCHEDULED", "PUBLISHING", "PARTIAL", "NEEDS_ATTENTION"] }, scheduledAt: { lte: now } },
+      post: {
+        status: { in: ["SCHEDULED", "PUBLISHING", "PARTIAL", "NEEDS_ATTENTION"] },
+        scheduledAt: { lte: now },
+        ...(workspaceId ? { brand: { workspaceId } } : {}),
+      },
     },
     take: 20,
     orderBy: { updatedAt: "asc" },

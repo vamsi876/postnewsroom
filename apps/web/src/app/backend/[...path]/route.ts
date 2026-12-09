@@ -4,9 +4,21 @@ async function proxy(request: Request, context: { params: Promise<{ path: string
   const { path } = await context.params;
   const url = new URL(request.url);
   const base = process.env.API_INTERNAL_URL ?? "http://127.0.0.1:4000";
-  const target = `${base}/${path.join("/")}${url.search}`;
+  const segments = path.map((segment) => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment;
+    }
+  });
+  if (segments.some((segment) => segment === "" || segment === "." || segment === ".." || segment.includes("\\") || segment.includes(":"))) {
+    return new Response("That path is not available.", { status: 400 });
+  }
+  const target = `${base}/${segments.join("/")}${url.search}`;
   const headers = new Headers(request.headers);
   headers.delete("host");
+  headers.delete("x-forwarded-for");
+  headers.delete("x-real-ip");
   const response = await fetch(target, {
     method: request.method,
     headers,

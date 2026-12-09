@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { prisma } from "@postnewsroom/db";
 import type { Prisma } from "@postnewsroom/db";
@@ -9,19 +10,25 @@ import {
   isRole,
   product,
   providerSpec,
+  webhookEvents,
   type Role,
   type Scope,
 } from "@postnewsroom/shared";
 import { audit } from "./audit";
 import { requireScope, type Actor } from "./actor";
-import { encryptJson, decryptJson, encryptString } from "./crypto";
+import { encryptJson, decryptJson, encryptString, usingDevEncryptionKey } from "./crypto";
+import { assertEgressUrl, policyFor } from "./egress";
 import { DomainError } from "./errors";
 import { id, randomToken, sha256 } from "./ids";
+import { assertInsideMediaRoot, assertMediaBytes, mediaRoot } from "./media";
 import { notifyAdmins } from "./notify";
 import { adapterFor, exchange } from "./providers";
 import { simplePdf } from "./pdf";
+import { redactForClient } from "./redact";
 import { enqueueWebhook } from "./webhooks";
 import type { VoiceProfile } from "@postnewsroom/shared";
+
+const DUMMY_PASSWORD_HASH = "$2a$10$HitHjB7vycsRjBM5nUDfOeOPOsK68SRf0aI0jOneNc/OWG3Dbz1VC";
 
 const SESSION_DAYS = 30;
 
@@ -55,6 +62,7 @@ async function issueSession(userId: string) {
       id: id("ses"),
       userId,
       tokenHash: sha256(token),
+      csrfHash: sha256(csrf),
       expiresAt: new Date(Date.now() + SESSION_DAYS * 86400000),
     },
   });
@@ -63,6 +71,7 @@ async function issueSession(userId: string) {
 
 export async function registerUser(input: { email: string; name: string; password: string }) {
   const email = input.email.trim().toLowerCase();
+  if (!registrationOpen()) throw new DomainError("FORBIDDEN", "Registration is turned off on this server.", 403);
   if (!email.includes("@")) throw new DomainError("VALIDATION", "Enter a real email.");
   if (input.password.length < 8) throw new DomainError("VALIDATION", "Use at least 8 characters.");
   const existing = await prisma.user.findUnique({ where: { email } });
@@ -108,18 +117,61 @@ export async function registerUser(input: { email: string; name: string; passwor
   return { user: publicUser(user), workspace, session };
 }
 
+export function csrfMatches(cookie: string, sent: string, hash: string): boolean {
+  if (!cookie || !sent || !hash) return false;
+  const cookieBuf = Buffer.from(cookie);
+  const sentBuf = Buffer.from(sent);
+  if (cookieBuf.length !== sentBuf.length || !timingSafeEqual(cookieBuf, sentBuf)) return false;
+  const digest = Buffer.from(sha256(cookie));
+  const stored = Buffer.from(hash);
+  if (digest.length !== stored.length) return false;
+  return timingSafeEqual(digest, stored);
+}
+
+export function assertRuntimeSecrets(): void {
+  const production = process.env.NODE_ENV === "production";
+  if (!production) return;
+  if (!process.env.TOKEN_ENCRYPTION_KEY || usingDevEncryptionKey()) {
+    throw new Error("Refusing to start in production with the public TOKEN_ENCRYPTION_KEY. Generate one with: openssl rand -hex 32");
+  }
+}
+
 export async function loginUser(email: string, password: string) {
   const user = await prisma.user.findUnique({ where: { email: email.trim().toLowerCase() } });
-  const ok = user ? await bcrypt.compare(password, user.passwordHash) : false;
+  const ok = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_PASSWORD_HASH);
   if (!user || !ok) throw new DomainError("AUTH", "Email or password is wrong.", 401);
   const session = await issueSession(user.id);
+  const memberships = await prisma.membership.findMany({ where: { userId: user.id } });
+  for (const membership of memberships) {
+    await audit({
+      workspaceId: membership.workspaceId,
+      actor: { type: "user", id: user.id, scopes: ["read"] },
+      action: "auth.login",
+      targetType: "user",
+      targetId: user.id,
+    });
+  }
   return { user: publicUser(user), session };
 }
 
 export async function loginDemo() {
+  if (process.env.ALLOW_DEMO_LOGIN !== "true") {
+    throw new DomainError("FORBIDDEN", "Demo sign-in is turned off on this server.", 403);
+  }
   const user = await prisma.user.findUnique({ where: { email: "ava@northwind.studio" } });
   if (!user) throw new DomainError("NOT_FOUND", "The demo desk is not seeded yet.", 404);
-  return { user: publicUser(user), session: await issueSession(user.id) };
+  const session = await issueSession(user.id);
+  const membership = await prisma.membership.findFirst({ where: { userId: user.id, role: "OWNER" } });
+  if (membership) {
+    await audit({
+      workspaceId: membership.workspaceId,
+      actor: { type: "user", id: user.id, scopes: ["read"] },
+      action: "auth.demo",
+      targetType: "user",
+      targetId: user.id,
+    });
+  }
+  return { user: publicUser(user), session };
 }
 
 export async function logoutToken(token: string) {
@@ -129,10 +181,10 @@ export async function logoutToken(token: string) {
 export async function userFromToken(token: string) {
   const session = await prisma.session.findUnique({
     where: { tokenHash: sha256(token) },
-    include: { user: { include: { memberships: { include: { workspace: true } } } } },
+    include: { user: { include: { memberships: { include: { workspace: true }, orderBy: { createdAt: "asc" } } } } },
   });
   if (!session || session.expiresAt.getTime() < Date.now()) return null;
-  return session.user;
+  return { user: session.user, csrfHash: session.csrfHash };
 }
 
 export async function userFromApiKey(token: string) {
@@ -156,6 +208,16 @@ export async function requireMembership(workspaceId: string, userId: string) {
   });
   if (!membership) throw new DomainError("FORBIDDEN", "You are not in this workspace.", 403);
   return membership;
+}
+
+export function requireManager(actor: Actor): void {
+  if (actor.type !== "user" || !actor.role || !canManageWorkspace(actor.role as Role)) {
+    throw new DomainError("FORBIDDEN", "Only an owner or admin can do that.", 403);
+  }
+}
+
+export function registrationOpen(): boolean {
+  return process.env.ALLOW_REGISTRATION !== "false";
 }
 
 async function requireBrand(workspaceId: string, brandId: string) {
@@ -211,7 +273,8 @@ export async function createBrand(input: {
 }
 
 export async function listBrands(workspaceId: string) {
-  return prisma.brand.findMany({ where: { workspaceId }, orderBy: { name: "asc" }, include: { accounts: true } });
+  const rows = await prisma.brand.findMany({ where: { workspaceId }, orderBy: { name: "asc" }, include: { accounts: true } });
+  return redactForClient(rows);
 }
 
 export async function updateBrand(
@@ -247,7 +310,7 @@ export async function updateBrand(
 }
 
 export async function addMember(workspaceId: string, actor: Actor, email: string, role: string) {
-  if (actor.type === "user" && !canManageWorkspace((actor.role ?? "VIEWER") as Role)) {
+  if (actor.type !== "user" || !canManageWorkspace((actor.role ?? "VIEWER") as Role)) {
     throw new DomainError("FORBIDDEN", "Only an owner or admin can change the team.", 403);
   }
   if (!isRole(role) || role === "OWNER") throw new DomainError("VALIDATION", "Choose admin, editor, analyst, client, or viewer.");
@@ -277,12 +340,7 @@ export async function connectAccount(input: {
   credentials?: Record<string, string>;
   tokenExpiresAt?: string | null;
 }) {
-  requireScope(input.actor, "draft");
-  if (!canManageWorkspace((input.actor.role ?? "ADMIN") as Role) && input.actor.type === "user" && input.actor.role !== "ADMIN" && input.actor.role !== "OWNER") {
-    if (input.actor.role && input.actor.role !== "OWNER" && input.actor.role !== "ADMIN") {
-      throw new DomainError("FORBIDDEN", "Only an owner or admin can connect an account.", 403);
-    }
-  }
+  requireManager(input.actor);
   if (!isProviderId(input.provider)) throw new DomainError("VALIDATION", "Unknown network.");
   const brand = await requireBrand(input.workspaceId, input.brandId);
   if (input.demo) {
@@ -290,7 +348,7 @@ export async function connectAccount(input: {
       throw new DomainError("FORBIDDEN", "Demo accounts are turned off on this server.", 403);
     }
     const handle = input.handle || `${slugify(brand.name)}.demo`;
-    return prisma.socialAccount.create({
+    const account = await prisma.socialAccount.create({
       data: {
         id: id("acc"),
         brandId: brand.id,
@@ -299,16 +357,35 @@ export async function connectAccount(input: {
         displayName: input.displayName || brand.name,
         status: "DEMO",
         health: "HEALTHY",
-        healthDetail: "Demo account. Publishing stays on this server and returns a demo.social link.",
+        healthDetail: "Practice account. Publishing stays on this server and returns a demo.social link.",
         isDemo: true,
         externalId: `demo:${input.provider}:${handle}`,
       },
     });
+    await audit({
+      workspaceId: input.workspaceId,
+      actor: input.actor,
+      action: "account.connected",
+      targetType: "social_account",
+      targetId: account.id,
+      metadata: { provider: input.provider, demo: true },
+    });
+    return redactForClient(account);
   }
   const credentials = input.credentials ?? {};
+  for (const key of ["instanceUrl", "service"]) {
+    const value = credentials[key];
+    if (!value) continue;
+    try {
+      await assertEgressUrl(value, policyFor("provider"));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "That account URL is not allowed.";
+      throw new DomainError("VALIDATION", message, 400);
+    }
+  }
   const adapter = adapterFor(input.provider, false);
   const verified = await adapter.verifyCredentials(credentials, fetch);
-  return prisma.socialAccount.create({
+  const account = await prisma.socialAccount.create({
     data: {
       id: id("acc"),
       brandId: brand.id,
@@ -325,13 +402,23 @@ export async function connectAccount(input: {
       isDemo: false,
     },
   });
+  await audit({
+    workspaceId: input.workspaceId,
+    actor: input.actor,
+    action: "account.connected",
+    targetType: "social_account",
+    targetId: account.id,
+    metadata: { provider: input.provider, demo: false },
+  });
+  return redactForClient(account);
 }
 
 export async function listAccounts(workspaceId: string, brandId?: string) {
-  return prisma.socialAccount.findMany({
+  const rows = await prisma.socialAccount.findMany({
     where: { brand: { workspaceId, ...(brandId ? { id: brandId } : {}) } },
     orderBy: { createdAt: "asc" },
   });
+  return redactForClient(rows);
 }
 
 export async function checkConnections(workspaceId: string, actor: Actor) {
@@ -419,7 +506,7 @@ export async function createPost(input: {
       where: { brandId_clientKey: { brandId: brand.id, clientKey: input.clientKey } },
       include: postInclude,
     });
-    if (existing) return existing;
+    if (existing) return redactForClient(existing);
   }
   const accountIds = await ownedAccounts(brand.id, input.accountIds ?? []);
   const mediaIds = await ownedMedia(input.workspaceId, input.mediaIds ?? []);
@@ -453,7 +540,7 @@ export async function createPost(input: {
     targetId: post.id,
     metadata: { hash: content, agentRunId: input.agentRunId ?? "" },
   });
-  return prisma.post.findUniqueOrThrow({ where: { id: post.id }, include: postInclude });
+  return redactForClient(await prisma.post.findUniqueOrThrow({ where: { id: post.id }, include: postInclude }));
 }
 
 async function ownedAccounts(brandId: string, accountIds: string[]) {
@@ -490,7 +577,7 @@ export async function updatePost(
   });
   if (!post) throw new DomainError("NOT_FOUND", "Post not found.", 404);
   const contentTouch = patch.body !== undefined || patch.variants !== undefined || patch.mediaIds !== undefined || patch.accountIds !== undefined;
-  if (contentTouch && post.targets.some((target) => target.externalId)) {
+  if (contentTouch && (post.status === "PUBLISHED" || post.status === "PARTIAL" || post.targets.some((target) => target.externalId || target.status === "PUBLISHED"))) {
     throw new DomainError(
       "LOCKED",
       "This post already has a network id. It cannot be edited in place. Duplicate the copy as a new draft after you confirm what is live.",
@@ -504,26 +591,42 @@ export async function updatePost(
     : post.variants.map((item) => ({ provider: item.provider, body: item.body }));
   const body = patch.body ?? post.body;
   const nextHash = hashFor({ body, variants, mediaIds, accountIds });
-  if (patch.variants) {
-    await prisma.postVariant.deleteMany({ where: { postId } });
-    await prisma.postVariant.createMany({
-      data: variants.map((item) => ({ id: id("var"), postId, provider: item.provider, body: item.body })),
+  const updated = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Post" WHERE id = ${postId} FOR UPDATE`;
+    const current = await tx.post.findFirst({ where: { id: postId }, select: { contentHash: true, status: true } });
+    if (!current) throw new DomainError("NOT_FOUND", "Post not found.", 404);
+    const nextStatus = nextHash !== current.contentHash && current.status !== "DRAFT" && current.status !== "PUBLISHED" ? "DRAFT" : undefined;
+    if (patch.variants) {
+      await tx.postVariant.deleteMany({ where: { postId } });
+      if (variants.length) {
+        await tx.postVariant.createMany({
+          data: variants.map((item) => ({ id: id("var"), postId, provider: item.provider, body: item.body })),
+        });
+      }
+    }
+    if (patch.mediaIds) {
+      await tx.mediaAsset.updateMany({ where: { postId }, data: { postId: null } });
+      if (mediaIds.length) await tx.mediaAsset.updateMany({ where: { id: { in: mediaIds }, workspaceId }, data: { postId } });
+    }
+    const saved = await tx.post.update({
+      where: { id: postId },
+      data: {
+        title: patch.title,
+        body,
+        accountIds,
+        contentHash: nextHash,
+        status: nextStatus,
+        scheduledAt: patch.scheduledAt === undefined ? undefined : patch.scheduledAt ? new Date(patch.scheduledAt) : null,
+      },
+      include: postInclude,
     });
-  }
-  if (patch.mediaIds) {
-    await prisma.mediaAsset.updateMany({ where: { postId }, data: { postId: null } });
-    if (mediaIds.length) await prisma.mediaAsset.updateMany({ where: { id: { in: mediaIds } }, data: { postId } });
-  }
-  const updated = await prisma.post.update({
-    where: { id: postId },
-    data: {
-      title: patch.title,
-      body,
-      accountIds,
-      contentHash: nextHash,
-      scheduledAt: patch.scheduledAt === undefined ? undefined : patch.scheduledAt ? new Date(patch.scheduledAt) : null,
-    },
-    include: postInclude,
+    if (nextHash !== current.contentHash) {
+      await tx.approval.updateMany({
+        where: { postId, status: { in: ["PENDING", "APPROVED"] }, contentHash: { not: nextHash } },
+        data: { status: "INVALIDATED", note: "The draft changed, so this approval no longer matches it." },
+      });
+    }
+    return saved;
   });
   if (nextHash !== post.contentHash) {
     if (patch.body && patch.body !== post.body) {
@@ -531,10 +634,6 @@ export async function updatePost(
         data: { id: id("vox"), brandId: post.brandId, source: "human_edit", before: post.body, after: patch.body, weight: 2 },
       });
     }
-    await prisma.approval.updateMany({
-      where: { postId, status: "PENDING" },
-      data: { status: "INVALIDATED", note: "The draft changed, so this approval no longer matches it." },
-    });
     await audit({
       workspaceId,
       actor,
@@ -546,11 +645,11 @@ export async function updatePost(
     await enqueueWebhook(workspaceId, "approval.invalidated", { postId, hash: nextHash });
   }
   await audit({ workspaceId, actor, action: "post.updated", targetType: "post", targetId: postId, metadata: { hash: nextHash } });
-  return updated;
+  return redactForClient(updated);
 }
 
 export async function listPosts(workspaceId: string, filter: { brandId?: string; from?: string; to?: string; status?: string }) {
-  return prisma.post.findMany({
+  const rows = await prisma.post.findMany({
     where: {
       brand: { workspaceId, ...(filter.brandId ? { id: filter.brandId } : {}) },
       status: filter.status,
@@ -562,12 +661,13 @@ export async function listPosts(workspaceId: string, filter: { brandId?: string;
     orderBy: [{ scheduledAt: "asc" }, { createdAt: "desc" }],
     take: 200,
   });
+  return redactForClient(rows);
 }
 
 export async function getPost(workspaceId: string, postId: string) {
   const post = await prisma.post.findFirst({ where: { id: postId, brand: { workspaceId } }, include: postInclude });
   if (!post) throw new DomainError("NOT_FOUND", "Post not found.", 404);
-  return post;
+  return redactForClient(post);
 }
 
 export async function submitPost(workspaceId: string, postId: string, actor: Actor, note = "") {
@@ -608,44 +708,79 @@ function snapshotOf(post: { title: string; body: string; contentHash: string; ac
 export async function schedulePost(workspaceId: string, postId: string, actor: Actor, scheduledAt: string) {
   requireScope(actor, "schedule");
   const post = await getPost(workspaceId, postId);
+  const approved = await prisma.approval.findFirst({
+    where: { postId, kind: "POST", status: "APPROVED", contentHash: post.contentHash },
+  });
+  if (!approved) {
+    throw new DomainError("APPROVAL_REQUIRED", "Approve this exact draft before it is scheduled.", 409);
+  }
   const blocking = await prisma.approval.findFirst({
     where: { postId, status: "PENDING", required: true, contentHash: post.contentHash },
   });
   if (blocking) {
     throw new DomainError("APPROVAL_REQUIRED", "This exact draft is still waiting for approval.", 409);
   }
-  await ensureTargets(post);
+  if (post.targets.some((target) => target.externalId || target.status === "PUBLISHED")) {
+    throw new DomainError("LOCKED", "This post already reached a network. Start a new draft instead.", 409);
+  }
+  await ensureTargets(prisma, post);
   const when = new Date(scheduledAt);
   await prisma.post.update({ where: { id: postId }, data: { scheduledAt: when, status: "SCHEDULED" } });
   await audit({ workspaceId, actor, action: "post.scheduled", targetType: "post", targetId: postId, metadata: { scheduledAt } });
   return getPost(workspaceId, postId);
 }
 
-async function ensureTargets(post: { id: string; accountIds: string[]; brandId: string }) {
-  const accounts = await prisma.socialAccount.findMany({ where: { id: { in: post.accountIds }, brandId: post.brandId } });
+type TargetDb = Pick<Prisma.TransactionClient, "socialAccount" | "postTarget">;
+
+async function ensureTargets(db: TargetDb, post: { id: string; accountIds: string[]; brandId: string }) {
+  const accounts = await db.socialAccount.findMany({ where: { id: { in: post.accountIds }, brandId: post.brandId } });
   for (const account of accounts) {
-    const existing = await prisma.postTarget.findFirst({ where: { postId: post.id, accountId: account.id } });
+    const existing = await db.postTarget.findFirst({ where: { postId: post.id, accountId: account.id } });
     if (existing) continue;
-    await prisma.postTarget.create({
-      data: {
-        id: id("tgt"),
-        postId: post.id,
-        accountId: account.id,
-        provider: account.provider,
-        status: "PENDING",
-        idempotencyKey: id("idem"),
-      },
-    });
+    try {
+      await db.postTarget.create({
+        data: {
+          id: id("tgt"),
+          postId: post.id,
+          accountId: account.id,
+          provider: account.provider,
+          status: "PENDING",
+          idempotencyKey: id("idem"),
+        },
+      });
+    } catch (error) {
+      if (!isUnique(error)) throw error;
+    }
   }
 }
 
+function isUnique(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && (error as { code: string }).code === "P2002";
+}
+
 export async function listApprovals(workspaceId: string, status?: string) {
-  return prisma.approval.findMany({
+  const rows = await prisma.approval.findMany({
     where: { workspaceId, status: status || undefined },
     include: { post: { include: { variants: true, brand: true } }, message: { include: { thread: true } } },
     orderBy: { createdAt: "desc" },
     take: 100,
   });
+  return redactForClient(rows);
+}
+
+function assertCanDecide(actor: Actor, kind: string): void {
+  if (actor.type === "client_link") return;
+  if (actor.type === "user") {
+    if (!actor.role || !canDecideApproval(actor.role as Role)) {
+      throw new DomainError("FORBIDDEN", "Your role cannot decide approvals.", 403);
+    }
+    return;
+  }
+  if (actor.type === "api_key") {
+    requireScope(actor, kind === "REPLY" ? "reply" : "schedule");
+    return;
+  }
+  throw new DomainError("FORBIDDEN", "This caller cannot decide approvals.", 403);
 }
 
 export async function decideApproval(input: {
@@ -655,74 +790,92 @@ export async function decideApproval(input: {
   decision: "approve" | "reject";
   scheduledAt?: string | null;
 }) {
-  if (input.actor.type === "user") {
-    if (!input.actor.role || !canDecideApproval(input.actor.role as Role)) {
-      throw new DomainError("FORBIDDEN", "Your role cannot decide approvals.", 403);
-    }
-  }
-  const approval = await prisma.approval.findFirst({
+  const existing = await prisma.approval.findFirst({
     where: { id: input.approvalId, workspaceId: input.workspaceId },
     include: { post: true, message: true },
   });
-  if (!approval) throw new DomainError("NOT_FOUND", "Approval not found.", 404);
-  if (approval.status !== "PENDING") throw new DomainError("CONFLICT", `This approval is already ${approval.status.toLowerCase()}.`, 409);
-  if (approval.kind === "POST" && approval.post) {
-    if (approval.contentHash !== approval.post.contentHash) {
-      await prisma.approval.update({
-        where: { id: approval.id },
-        data: { status: "INVALIDATED", note: "The draft changed after this approval was requested." },
-      });
-      throw new DomainError("STALE_APPROVAL", "This draft changed after it was submitted. Approve the new version.", 409);
-    }
-  }
-  if (approval.kind === "REPLY" && approval.message && approval.contentHash !== sha256(approval.message.body)) {
-    await prisma.approval.update({ where: { id: approval.id }, data: { status: "INVALIDATED" } });
-    throw new DomainError("STALE_APPROVAL", "The reply changed after it was submitted.", 409);
-  }
-  if (input.decision === "approve" && approval.kind === "POST") {
-    const when = input.scheduledAt ?? approval.post?.scheduledAt?.toISOString() ?? "";
-    if (!when) {
-      throw new DomainError("VALIDATION", "Add a time, then approve. Changing the time does not change the approved text.");
-    }
+  if (!existing) throw new DomainError("NOT_FOUND", "Approval not found.", 404);
+  assertCanDecide(input.actor, existing.kind);
+  if (existing.status !== "PENDING") throw new DomainError("CONFLICT", `This approval is already ${existing.status.toLowerCase()}.`, 409);
+  if (input.decision === "approve" && existing.kind === "POST") {
+    const when = input.scheduledAt ?? existing.post?.scheduledAt?.toISOString() ?? "";
+    if (!when) throw new DomainError("VALIDATION", "Add a time, then approve. Changing the time does not change the approved text.");
   }
   const acting =
     input.actor.role === "CLIENT" || input.actor.type === "client_link"
       ? { ...input.actor, scopes: [...new Set([...input.actor.scopes, "schedule", "reply"])] }
       : input.actor;
-  if (input.decision === "reject") {
-    await prisma.approval.update({
-      where: { id: approval.id },
-      data: { status: "REJECTED",     decidedBy: acting.id, decidedAt: new Date() },
+  const result = await prisma.$transaction(async (tx) => {
+    if (existing.postId) await tx.$queryRaw`SELECT id FROM "Post" WHERE id = ${existing.postId} FOR UPDATE`;
+    if (existing.messageId) await tx.$queryRaw`SELECT id FROM "InboxMessage" WHERE id = ${existing.messageId} FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM "Approval" WHERE id = ${existing.id} FOR UPDATE`;
+    const approval = await tx.approval.findFirst({
+      where: { id: existing.id, workspaceId: input.workspaceId },
+      include: { post: true, message: true },
     });
-    if (approval.postId) await prisma.post.update({ where: { id: approval.postId }, data: { status: "DRAFT" } });
-    await audit({ workspaceId: input.workspaceId, actor: acting, action: "approval.rejected", targetType: "approval", targetId: approval.id });
-    return prisma.approval.findUniqueOrThrow({ where: { id: approval.id } });
-  }
-  await prisma.approval.update({
-    where: { id: approval.id },
-    data: { status: "APPROVED", decidedBy: acting.id, decidedAt: new Date() },
+    if (!approval || approval.status !== "PENDING") {
+      throw new DomainError("CONFLICT", "This approval was already decided.", 409);
+    }
+    if (approval.kind === "POST" && approval.post && approval.contentHash !== approval.post.contentHash) {
+      await tx.approval.update({
+        where: { id: approval.id },
+        data: { status: "INVALIDATED", note: "The draft changed after this approval was requested." },
+      });
+      throw new DomainError("STALE_APPROVAL", "This draft changed after it was submitted. Approve the new version.", 409);
+    }
+    if (approval.kind === "REPLY" && approval.message && approval.contentHash !== sha256(approval.message.body)) {
+      await tx.approval.update({
+        where: { id: approval.id },
+        data: { status: "INVALIDATED", note: "The reply changed after it was submitted." },
+      });
+      throw new DomainError("STALE_APPROVAL", "The reply changed after it was submitted.", 409);
+    }
+    if (input.decision === "reject") {
+      await tx.approval.update({
+        where: { id: approval.id },
+        data: { status: "REJECTED", decidedBy: acting.id, decidedAt: new Date() },
+      });
+      if (approval.postId) await tx.post.update({ where: { id: approval.postId }, data: { status: "DRAFT" } });
+      return { kind: "reject" as const, approvalId: approval.id, messageId: null, hash: approval.contentHash };
+    }
+    const claimed = await tx.approval.updateMany({
+      where: { id: approval.id, status: "PENDING", contentHash: approval.contentHash },
+      data: { status: "APPROVED", decidedBy: acting.id, decidedAt: new Date() },
+    });
+    if (!claimed.count) throw new DomainError("STALE_APPROVAL", "This draft changed after it was submitted. Approve the new version.", 409);
+    if (approval.kind === "POST" && approval.post) {
+      const fresh = await tx.post.findUnique({ where: { id: approval.post.id } });
+      if (!fresh || fresh.contentHash !== approval.contentHash) {
+        await tx.approval.update({
+          where: { id: approval.id },
+          data: { status: "INVALIDATED", note: "The draft changed after this approval was requested." },
+        });
+        throw new DomainError("STALE_APPROVAL", "This draft changed after it was submitted. Approve the new version.", 409);
+      }
+      const when = input.scheduledAt ?? fresh.scheduledAt?.toISOString() ?? "";
+      requireScope(acting, "schedule");
+      await ensureTargets(tx, fresh);
+      await tx.post.update({
+        where: { id: fresh.id },
+        data: { status: "SCHEDULED", scheduledAt: new Date(when) },
+      });
+    }
+    return { kind: "approve" as const, approvalId: approval.id, messageId: approval.kind === "REPLY" ? approval.messageId : null, hash: approval.contentHash };
   });
-  if (approval.kind === "POST" && approval.post) {
-    const when = input.scheduledAt ?? approval.post.scheduledAt?.toISOString() ?? "";
-    requireScope(acting, "schedule");
-    await ensureTargets(approval.post);
-    await prisma.post.update({
-      where: { id: approval.post.id },
-      data: { status: "SCHEDULED", scheduledAt: new Date(when) },
-    });
+  if (result.kind === "reject") {
+    await audit({ workspaceId: input.workspaceId, actor: acting, action: "approval.rejected", targetType: "approval", targetId: result.approvalId });
+    return prisma.approval.findUniqueOrThrow({ where: { id: result.approvalId } });
   }
-  if (approval.kind === "REPLY" && approval.messageId) {
-    await sendReply(input.workspaceId, approval.messageId, acting);
-  }
+  if (result.messageId) await sendReply(input.workspaceId, result.messageId, acting);
   await audit({
     workspaceId: input.workspaceId,
     actor: acting,
     action: "approval.approved",
     targetType: "approval",
-    targetId: approval.id,
-    metadata: { hash: approval.contentHash },
+    targetId: result.approvalId,
+    metadata: { hash: result.hash },
   });
-  return prisma.approval.findUniqueOrThrow({ where: { id: approval.id } });
+  return prisma.approval.findUniqueOrThrow({ where: { id: result.approvalId } });
 }
 
 export async function createClientLink(workspaceId: string, postId: string, actor: Actor, label = "Client") {
@@ -785,11 +938,12 @@ export async function decidePublicApproval(token: string, decision: "approve" | 
 }
 
 export async function listInbox(workspaceId: string, brandId?: string) {
-  return prisma.inboxThread.findMany({
+  const rows = await prisma.inboxThread.findMany({
     where: { brand: { workspaceId, ...(brandId ? { id: brandId } : {}) } },
     include: { messages: { orderBy: { createdAt: "asc" } }, account: true },
     orderBy: { updatedAt: "desc" },
   });
+  return redactForClient(rows);
 }
 
 export async function addReplyDraft(input: {
@@ -845,7 +999,7 @@ export async function addReplyDraft(input: {
   return { message, approvalId };
 }
 
-export async function sendReply(workspaceId: string, messageId: string, actor: Actor) {
+export async function sendReply(workspaceId: string, messageId: string, actor: Actor, options?: { policySend?: boolean }) {
   if (actor.type !== "client_link" && actor.role !== "CLIENT") requireScope(actor, "reply");
   const message = await prisma.inboxMessage.findFirst({
     where: { id: messageId, thread: { brand: { workspaceId } } },
@@ -853,6 +1007,14 @@ export async function sendReply(workspaceId: string, messageId: string, actor: A
   });
   if (!message) throw new DomainError("NOT_FOUND", "Reply not found.", 404);
   if (message.status === "SENT") return message;
+  const pending = await prisma.approval.findFirst({ where: { messageId: message.id, status: "PENDING", required: true } });
+  if (pending) throw new DomainError("APPROVAL_REQUIRED", "This reply is still waiting for approval.", 409);
+  const approved = await prisma.approval.findFirst({
+    where: { messageId: message.id, status: "APPROVED", contentHash: sha256(message.body) },
+  });
+  if (!approved && !options?.policySend) {
+    throw new DomainError("APPROVAL_REQUIRED", "Approve this exact reply before it is sent.", 409);
+  }
   const account = message.thread.account;
   if (!account || account.isDemo) {
     const sent = await prisma.inboxMessage.update({ where: { id: message.id }, data: { status: "SENT" } });
@@ -886,8 +1048,9 @@ export async function sendReply(workspaceId: string, messageId: string, actor: A
   );
 }
 
-export async function findOpenSlot(brandId: string, from = new Date()) {
-  const brand = await prisma.brand.findUniqueOrThrow({ where: { id: brandId } });
+export async function findOpenSlot(workspaceId: string, brandId: string, from = new Date()) {
+  const brand = await prisma.brand.findFirst({ where: { id: brandId, workspaceId } });
+  if (!brand) throw new DomainError("NOT_FOUND", "That brand is not in this workspace.", 404);
   const posts = await prisma.post.findMany({
     where: { brandId, scheduledAt: { gte: from } },
     select: { scheduledAt: true },
@@ -906,26 +1069,38 @@ export async function findOpenSlot(brandId: string, from = new Date()) {
   return new Date(from.getTime() + 86400000);
 }
 
-export async function saveMedia(input: { workspaceId: string; filename: string; mime: string; bytes: Buffer; alt?: string }) {
+export async function saveMedia(input: { workspaceId: string; filename: string; mime: string; bytes: Buffer; alt?: string; actor?: Actor }) {
+  assertMediaBytes(input.mime, input.bytes);
   const { mkdir, writeFile } = await import("node:fs/promises");
   const { join } = await import("node:path");
-  const dir = join(process.env.DATA_DIR || "./data", "media");
+  const dir = join(mediaRoot(), "media");
   await mkdir(dir, { recursive: true });
   const mediaId = id("med");
   const safe = input.filename.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
-  const path = join(dir, `${mediaId}-${safe}`);
+  const path = assertInsideMediaRoot(join(dir, `${mediaId}-${safe || "file"}`));
   await writeFile(path, input.bytes);
-  return prisma.mediaAsset.create({
+  const saved = await prisma.mediaAsset.create({
     data: {
       id: mediaId,
       workspaceId: input.workspaceId,
-      filename: input.filename,
+      filename: input.filename.slice(0, 120),
       mime: input.mime,
       path,
       alt: input.alt ?? "",
       size: input.bytes.length,
     },
   });
+  if (input.actor) {
+    await audit({
+      workspaceId: input.workspaceId,
+      actor: input.actor,
+      action: "media.uploaded",
+      targetType: "media",
+      targetId: saved.id,
+      metadata: { mime: input.mime, size: input.bytes.length },
+    });
+  }
+  return redactForClient(saved);
 }
 
 export async function analyticsOverview(workspaceId: string, brandId: string, from: Date, to: Date) {
@@ -960,7 +1135,7 @@ export async function analyticsOverview(workspaceId: string, brandId: string, fr
   const ranked = [...postScore.entries()].sort((a, b) => b[1] - a[1]);
   const topIds = ranked.slice(0, 5).map(([targetId]) => targetId);
   const targets = await prisma.postTarget.findMany({
-    where: { id: { in: topIds } },
+    where: { id: { in: topIds }, post: { brand: { workspaceId } } },
     include: { post: true },
   });
   const scores = ranked.map(([id]) => postScore.get(id) ?? 0).filter((score) => score > 0);
@@ -1025,9 +1200,7 @@ export async function updateGuardrail(
   actor: Actor,
   patch: Partial<{ bannedTopics: string[]; maxPostsPerDay: number; maxRepliesPerHour: number; dailyBudgetCents: number; quietHoursStart: number; quietHoursEnd: number }>,
 ) {
-  if (actor.type === "user" && !canManageWorkspace((actor.role ?? "VIEWER") as Role)) {
-    throw new DomainError("FORBIDDEN", "Only an owner or admin can edit guardrails.", 403);
-  }
+  requireManager(actor);
   const row = await prisma.guardrail.upsert({
     where: { workspaceId },
     update: patch,
@@ -1051,8 +1224,14 @@ export async function updateLlm(
   actor: Actor,
   input: { provider: string; model?: string; baseUrl?: string; apiKey?: string },
 ) {
-  if (actor.type === "user" && !canManageWorkspace((actor.role ?? "VIEWER") as Role)) {
-    throw new DomainError("FORBIDDEN", "Only an owner or admin can change the model.", 403);
+  requireManager(actor);
+  if (input.baseUrl) {
+    try {
+      await assertEgressUrl(input.baseUrl, policyFor("model"));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "That model URL is not allowed.";
+      throw new DomainError("VALIDATION", message, 400);
+    }
   }
   const existing = await prisma.llmConfig.findUnique({ where: { workspaceId } });
   const apiKeyEnc = input.apiKey ? encryptString(input.apiKey) : existing?.apiKeyEnc;
@@ -1078,10 +1257,7 @@ export async function updateLlm(
 }
 
 export async function createApiKey(workspaceId: string, actor: Actor, name: string, scopes: Scope[]) {
-  if (actor.type !== "user") throw new DomainError("FORBIDDEN", "API keys are created by a signed-in person.", 403);
-  if (!canManageWorkspace((actor.role ?? "VIEWER") as Role)) {
-    throw new DomainError("FORBIDDEN", "Only an owner or admin can create keys.", 403);
-  }
+  requireManager(actor);
   const secret = `nr_${randomToken(24)}`;
   const row = await prisma.apiKey.create({
     data: {
@@ -1111,8 +1287,16 @@ export async function revokeApiKey(workspaceId: string, keyId: string, actor: Ac
 }
 
 export async function createWebhook(workspaceId: string, actor: Actor, url: string, events: string[]) {
-  if (actor.type === "user" && !canManageWorkspace((actor.role ?? "VIEWER") as Role)) {
-    throw new DomainError("FORBIDDEN", "Only an owner or admin can add webhooks.", 403);
+  requireManager(actor);
+  const allowed = new Set<string>(webhookEvents);
+  if (events.some((event) => event !== "*" && !allowed.has(event))) {
+    throw new DomainError("VALIDATION", "Choose a known event, or * for all of them.");
+  }
+  try {
+    await assertEgressUrl(url, policyFor("webhook"));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "That webhook URL is not allowed.";
+    throw new DomainError("VALIDATION", message, 400);
   }
   const secret = randomToken(24);
   const row = await prisma.webhookEndpoint.create({

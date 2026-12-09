@@ -27,7 +27,16 @@
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.18.2",
-    "vitest": "^2.1.8",
+    "vite": "6.4.6",
+    "vitest": "^4.1.12",
     "@changesets/cli": "^2.27.11"
+  },
+  "pnpm": {
+    "overrides": {
+      "postcss": "8.5.34",
+      "effect": "3.22.1",
+      "deepmerge-ts": "8.0.2",
+      "vite": "6.4.6"
+    }
   }
 }

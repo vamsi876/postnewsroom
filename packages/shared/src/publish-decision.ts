@@ -18,6 +18,18 @@ export function decidePublishStep(input: {
 
 export type FailureClass = "safe" | "ambiguous" | "terminal";
 
+/** A network that cannot be searched must not be created again after the request left the machine. */
+export function retryDisposition(input: {
+  retry: FailureClass;
+  reachedNetwork: boolean;
+  canLookup: boolean;
+}): "requeue" | "stop" {
+  if (input.retry !== "safe") return "stop";
+  if (!input.reachedNetwork) return "requeue";
+  if (input.canLookup) return "requeue";
+  return "stop";
+}
+
 export type PlainFailure = {
   code: string;
   reason: string;

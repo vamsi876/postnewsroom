@@ -32,6 +32,7 @@ export {
 export { contentHash, shortHash, type HashInput } from "./hash";
 export {
   decidePublishStep,
+  retryDisposition,
   explainHttpFailure,
   explainNetworkDown,
   explainUnverified,
@@ -43,4 +44,5 @@ export {
 } from "./publish-decision";
 export { scoreVoice, emptyVoice, type VoiceProfile, type VoiceScore } from "./voice";
 export { isQuietHour, hourInTimeZone, shiftOutOfQuietHours } from "./quiet";
+export { nextBestSlot } from "./slot";
 export { agentRoster, agentSpec, webhookEvents, type AgentSpec, type AgentStatus, type WebhookEvent } from "./agents";

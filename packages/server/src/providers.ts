@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { assertInsideMediaRoot } from "./media";
 import {
   blueskyLinkFacets,
   explainHttpFailure,
@@ -7,6 +8,7 @@ import {
   type ProviderId,
 } from "@postnewsroom/shared";
 import { ProviderRequestError } from "./errors";
+import { EgressError, safeFetch } from "./egress";
 import { blueskyRkey } from "./ids";
 import { oauth1Header } from "./oauth1";
 
@@ -65,13 +67,27 @@ export async function exchange(options: {
   let response: Response;
   try {
     const body = options.body;
-    response = await options.fetchImpl(options.url, {
-      method: options.method,
-      headers: options.headers,
-      body: typeof body === "string" || body === undefined ? body : new Uint8Array(body),
-      signal: AbortSignal.timeout(25_000),
-    });
-  } catch {
+    response = await safeFetch(
+      options.fetchImpl,
+      options.url,
+      {
+        method: options.method,
+        headers: options.headers,
+        body: typeof body === "string" || body === undefined ? body : new Uint8Array(body),
+        signal: AbortSignal.timeout(25_000),
+      },
+      "provider",
+    );
+  } catch (error) {
+    if (error instanceof EgressError) {
+      throw new ProviderRequestError({
+        code: "SSRF",
+        reason: "That network address is not public, so nothing was sent.",
+        fix: "Use the official host for this network. Private and link-local addresses are refused.",
+        retry: "terminal",
+        reachedNetwork: false,
+      });
+    }
     throw new ProviderRequestError(explainNetworkDown(options.providerLabel));
   }
   const text = await response.text();
@@ -340,13 +356,27 @@ export const mastodonAdapter: ProviderAdapter = {
       if (file.alt) form.set("description", file.alt);
       let response: Response;
       try {
-        response = await ctx.fetchImpl(`${base}/api/v1/media`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${ctx.credentials.accessToken}` },
-          body: form,
-          signal: AbortSignal.timeout(25_000),
-        });
-      } catch {
+        response = await safeFetch(
+          ctx.fetchImpl,
+          `${base}/api/v1/media`,
+          {
+            method: "POST",
+            headers: { authorization: `Bearer ${ctx.credentials.accessToken}` },
+            body: form,
+            signal: AbortSignal.timeout(25_000),
+          },
+          "provider",
+        );
+      } catch (error) {
+        if (error instanceof EgressError) {
+          throw new ProviderRequestError({
+            code: "SSRF",
+            reason: "The Mastodon instance address is not public, so nothing was sent.",
+            fix: "Use the public https address of the instance.",
+            retry: "terminal",
+            reachedNetwork: false,
+          });
+        }
         throw new ProviderRequestError(explainNetworkDown("Mastodon"));
       }
       const text = await response.text();
@@ -591,7 +621,7 @@ export async function readMediaFiles(
 ): Promise<MediaFile[]> {
   const files: MediaFile[] = [];
   for (const row of rows) {
-    const bytes = await readFile(row.path);
+    const bytes = await readFile(assertInsideMediaRoot(row.path));
     files.push({ bytes, mime: row.mime, alt: row.alt });
   }
   return files;

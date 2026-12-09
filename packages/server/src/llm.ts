@@ -3,7 +3,9 @@ import type { Prisma } from "@postnewsroom/db";
 import { fitToLimit, type ProviderId, type VoiceProfile } from "@postnewsroom/shared";
 import { decryptString } from "./crypto";
 import { DomainError } from "./errors";
+import { EgressError, assertEgressUrl, policyFor, safeFetch } from "./egress";
 import { id } from "./ids";
+import { unwrapFence } from "./prompt-safety";
 
 export type Llm = {
   id: string;
@@ -110,7 +112,7 @@ class DemoLlm implements Llm {
     if (agent === "creator" || agent === "repurposer") {
       return JSON.stringify(
         demoCreator({
-          idea: String(input.idea ?? input.text ?? ""),
+          idea: unwrapFence(String(input.idea ?? input.text ?? ""), "idea"),
           providers: array(input.providers),
           voice: voiceFrom(input.voice),
         }),
@@ -120,13 +122,17 @@ class DemoLlm implements Llm {
       return JSON.stringify({
         summary: `Plan for: ${String(input.goal ?? "the week")}`,
         items: demoPlan({
-          goal: String(input.goal ?? "Show up with something specific."),
+          goal: unwrapFence(String(input.goal ?? "Show up with something specific."), "goal"),
           days: Number(input.days ?? 5) || 5,
-          pillars: array(input.pillars),
+          pillars: pillarList(input.pillars),
         }),
       });
     }
     if (agent === "inbox") {
+      if (input.threadId || input.comment || input.text) {
+        const comment = unwrapFence(String(input.comment ?? input.text ?? ""), "comment");
+        return JSON.stringify({ threadId: String(input.threadId ?? ""), body: demoReply(comment) });
+      }
       const threads = Array.isArray(input.threads) ? input.threads : [];
       return JSON.stringify({
         replies: threads.map((thread) => {
@@ -151,18 +157,18 @@ class DemoLlm implements Llm {
         items: demoPlan({
           goal: "A timely angle, still in our voice, not a trend-jack from a live feed.",
           days: 2,
-          pillars: array(input.pillars),
+          pillars: pillarList(input.pillars),
         }),
       });
     }
     return JSON.stringify({
-      summary: String(input.prompt ?? "Custom agent finished without a side effect."),
+      summary: unwrapFence(String(input.prompt ?? "Custom agent finished without a side effect."), "prompt"),
       actions: [
         {
           tool: "create_draft",
           input: {
             title: "Custom agent draft",
-            body: `Note from a custom agent: ${String(input.prompt ?? "").slice(0, 400)}`,
+            body: `Note from a custom agent: ${unwrapFence(String(input.prompt ?? ""), "prompt").slice(0, 400)}`,
           },
         },
       ],
@@ -176,6 +182,12 @@ function safeJson(text: string): Record<string, unknown> {
   } catch {
     return { prompt: text };
   }
+}
+
+function pillarList(value: unknown): string[] {
+  if (Array.isArray(value)) return array(value);
+  const text = unwrapFence(String(value ?? ""), "pillars");
+  return text.split("\n").map((item) => item.trim()).filter(Boolean);
 }
 
 function array(value: unknown): string[] {
@@ -204,26 +216,30 @@ class OpenAiCompatibleLlm implements Llm {
   ) {}
 
   async complete(system: string, user: string): Promise<string> {
-    const response = await fetch(`${this.baseUrl.replace(/\/$/, "")}/chat/completions`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${this.apiKey}`,
-        "content-type": "application/json",
+    const response = await safeFetch(
+      fetch,
+      `${this.baseUrl.replace(/\/$/, "")}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${this.apiKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          model: this.model,
+          temperature: 0.4,
+          messages: [
+            { role: "system", content: system },
+            { role: "user", content: user },
+          ],
+          response_format: { type: "json_object" },
+        }),
+        signal: AbortSignal.timeout(45_000),
       },
-      body: JSON.stringify({
-        model: this.model,
-        temperature: 0.4,
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: user },
-        ],
-        response_format: { type: "json_object" },
-      }),
-      signal: AbortSignal.timeout(45_000),
-    });
+      "model",
+    );
     if (!response.ok) {
-      const detail = await response.text();
-      throw new DomainError("LLM", `The model returned ${response.status}. ${detail.slice(0, 180)}`, 502);
+      throw new DomainError("LLM", `The model returned ${response.status}. Try again, or switch back to the built-in model.`, 502);
     }
     const json = (await response.json()) as { choices?: { message?: { content?: string } }[] };
     return json.choices?.[0]?.message?.content ?? "";
@@ -256,8 +272,7 @@ class AnthropicLlm implements Llm {
       signal: AbortSignal.timeout(45_000),
     });
     if (!response.ok) {
-      const detail = await response.text();
-      throw new DomainError("LLM", `Anthropic returned ${response.status}. ${detail.slice(0, 180)}`, 502);
+      throw new DomainError("LLM", `Anthropic returned ${response.status}. Check the key and try again.`, 502);
     }
     const json = (await response.json()) as { content?: { text?: string }[] };
     return json.content?.map((part) => part.text ?? "").join("\n") ?? "";
@@ -274,20 +289,27 @@ export async function resolveLlm(workspaceId: string): Promise<Llm> {
     return new AnthropicLlm(config.model || "claude-3-5-haiku-latest", apiKey, cents);
   }
   if (config.provider === "ollama") {
-    return new OpenAiCompatibleLlm("ollama", config.model || "llama3.1", config.baseUrl || "http://127.0.0.1:11434/v1", apiKey || "ollama", 0);
+    const base = await modelBase(config.baseUrl || "http://127.0.0.1:11434/v1");
+    return new OpenAiCompatibleLlm("ollama", config.model || "llama3.1", base, apiKey || "ollama", 0);
   }
   if (config.provider === "xai") {
     if (!apiKey) throw new DomainError("LLM", "Add an xAI API key in settings.", 400);
-    return new OpenAiCompatibleLlm("xai", config.model || "grok-3", "https://api.x.ai/v1", apiKey, cents);
+    const base = await modelBase("https://api.x.ai/v1");
+    return new OpenAiCompatibleLlm("xai", config.model || "grok-3", base, apiKey, cents);
   }
   if (!apiKey) throw new DomainError("LLM", "Add an API key for the OpenAI-compatible model.", 400);
-  return new OpenAiCompatibleLlm(
-    config.provider || "openai",
-    config.model || "gpt-4o-mini",
-    config.baseUrl || "https://api.openai.com/v1",
-    apiKey,
-    cents,
-  );
+  const base = await modelBase(config.baseUrl || "https://api.openai.com/v1");
+  return new OpenAiCompatibleLlm(config.provider || "openai", config.model || "gpt-4o-mini", base, apiKey, cents);
+}
+
+async function modelBase(url: string): Promise<string> {
+  try {
+    await assertEgressUrl(url, policyFor("model"));
+  } catch (error) {
+    const message = error instanceof EgressError ? error.message : "That model URL is not allowed.";
+    throw new DomainError("LLM", message, 400);
+  }
+  return url;
 }
 
 export async function chargeModel(workspaceId: string, cents: number, note: string): Promise<void> {
