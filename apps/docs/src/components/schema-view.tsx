@@ -13,6 +13,16 @@ export function SchemaView({ spec, schema, name }: { spec: Spec; schema: Json; n
     );
   }
   const required = new Set(Array.isArray(resolved.required) ? resolved.required.filter((item): item is string => typeof item === "string") : []);
+  const rows = Object.entries(properties).map(([key, value]) => {
+    const prop = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    return {
+      key,
+      type: typeName(prop),
+      required: required.has(key),
+      description: typeof prop.description === "string" ? prop.description : "",
+    };
+  });
+  const showDescription = rows.some((row) => row.description);
   return (
     <div className="schema">
       {name ? <p className="kicker">{name}</p> : null}
@@ -22,25 +32,22 @@ export function SchemaView({ spec, schema, name }: { spec: Spec; schema: Json; n
             <th>Field</th>
             <th>Type</th>
             <th>Required</th>
-            <th>Description</th>
+            {showDescription ? <th>Description</th> : null}
           </tr>
         </thead>
         <tbody>
-          {Object.entries(properties).map(([key, value]) => {
-            const prop = value && typeof value === "object" && !Array.isArray(value) ? value : {};
-            return (
-              <tr key={key}>
-                <td>
-                  <code>{key}</code>
-                </td>
-                <td>
-                  <code>{typeName(prop)}</code>
-                </td>
-                <td>{required.has(key) ? "Yes" : "No"}</td>
-                <td>{typeof prop.description === "string" ? prop.description : ""}</td>
-              </tr>
-            );
-          })}
+          {rows.map((row) => (
+            <tr key={row.key}>
+              <td>
+                <code>{row.key}</code>
+              </td>
+              <td>
+                <code>{row.type}</code>
+              </td>
+              <td>{row.required ? "Yes" : "No"}</td>
+              {showDescription ? <td>{row.description}</td> : null}
+            </tr>
+          ))}
         </tbody>
       </table>
     </div>
@@ -49,6 +56,12 @@ export function SchemaView({ spec, schema, name }: { spec: Spec; schema: Json; n
 
 function typeName(schema: { [key: string]: Json }): string {
   if (typeof schema.$ref === "string") return schema.$ref.split("/").pop() ?? "object";
+  if (Array.isArray(schema.anyOf)) {
+    const parts = schema.anyOf
+      .filter((item): item is { [key: string]: Json } => !!item && typeof item === "object" && !Array.isArray(item))
+      .map((item) => typeName(item));
+    return parts.length ? parts.join(" | ") : "value";
+  }
   if (typeof schema.type === "string") {
     if (schema.type === "array") {
       const items = schema.items;
