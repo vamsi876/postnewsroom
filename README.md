@@ -107,6 +107,8 @@ Link-in-bio, ads, a live competitor feed, X image upload, and Pinterest video. S
 
 ## Docs
 
+Developer docs (guides, the generated API reference, and MCP): [vamsi876.github.io/postnewsroom](https://vamsi876.github.io/postnewsroom/). On your machine, `pnpm docs` serves the same site at http://localhost:3001.
+
 - [Self-hosting](docs/SELF_HOSTING.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Agents](docs/AGENTS.md)

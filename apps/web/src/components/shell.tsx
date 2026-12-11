@@ -171,6 +171,9 @@ export function Shell({ children }: { children: ReactNode }) {
         <button className="btn ghost small" style={{ marginTop: "0.4rem" }} onClick={() => setPalette(true)}>
           Search · ⌘K
         </button>
+        <a className="btn ghost small" style={{ marginTop: "0.4rem" }} href="https://vamsi876.github.io/postnewsroom/" target="_blank" rel="noreferrer">
+          Docs
+        </a>
       </aside>
       <section className="main">
         <div className="topbar">

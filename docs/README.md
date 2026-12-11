@@ -1,6 +1,8 @@
 # Docs
 
-PostNewsroom’s documentation lives in this folder. Start here, then follow the page that matches the job.
+The developer site is the guide a new person should follow. It is generated in `apps/docs` and published at [vamsi876.github.io/postnewsroom](https://vamsi876.github.io/postnewsroom/). Run it locally with `pnpm docs` (http://localhost:3001). The API reference on that site is produced from the OpenAPI document, and CI rejects a spec that has drifted from the route table.
+
+The notes in this folder are the maintainer copies: deploy, network setup, and architecture.
 
 | | |
 |---|---|

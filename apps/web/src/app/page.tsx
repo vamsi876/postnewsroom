@@ -22,6 +22,9 @@ export default function HomePage() {
           <Link href="/login?demo=1" className="btn">
             Open the demo desk
           </Link>
+          <a className="btn ghost" href="https://vamsi876.github.io/postnewsroom/" target="_blank" rel="noreferrer">
+            Developer docs
+          </a>
         </div>
       </div>
       <div className="agent-row">

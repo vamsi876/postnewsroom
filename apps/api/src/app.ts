@@ -65,6 +65,7 @@ import {
   type Role,
   type Scope,
 } from "@postnewsroom/shared";
+import { buildOpenApi, documentationPaths } from "./openapi";
 import {
   accountSchema,
   apiKeySchema,
@@ -101,52 +102,7 @@ type Vars = {
   authKind: "session" | "key" | "none";
 };
 
-export const apiPaths = [
-  "/health",
-  "/openapi.json",
-  "/docs",
-  "/mcp",
-  "/v1/meta",
-  "/v1/auth/register",
-  "/v1/auth/login",
-  "/v1/auth/demo",
-  "/v1/auth/logout",
-  "/v1/auth/me",
-  "/v1/brands",
-  "/v1/accounts",
-  "/v1/accounts/health",
-  "/v1/posts",
-  "/v1/posts/:id",
-  "/v1/posts/:id/submit",
-  "/v1/posts/:id/schedule",
-  "/v1/posts/:id/retry",
-  "/v1/posts/:id/link",
-  "/v1/approvals",
-  "/v1/approvals/:id",
-  "/v1/inbox",
-  "/v1/inbox/:id/reply",
-  "/v1/inbox/:id/send",
-  "/v1/media",
-  "/v1/media/:id/raw",
-  "/v1/agents",
-  "/v1/agents/custom",
-  "/v1/agents/:key/run",
-  "/v1/agent-runs",
-  "/v1/agent-runs/:id",
-  "/v1/analytics",
-  "/v1/analytics/report.csv",
-  "/v1/analytics/report.pdf",
-  "/v1/audit",
-  "/v1/notifications",
-  "/v1/guardrails",
-  "/v1/llm",
-  "/v1/api-keys",
-  "/v1/api-keys/:id",
-  "/v1/webhooks",
-  "/v1/members",
-  "/v1/public/approvals/:token",
-  "/v1/public/media/:token",
-] as const;
+export const apiPaths = documentationPaths;
 
 export function createApp() {
   const app = new Hono<{ Variables: Vars }>();
@@ -253,7 +209,7 @@ export function createApp() {
     }),
   );
 
-  app.get("/openapi.json", (c) => c.json(openApi()));
+  app.get("/openapi.json", (c) => c.json(buildOpenApi()));
   app.get("/docs", (c) =>
     c.html(`<!doctype html><html><head><meta charset="utf-8"><title>${product.name} API</title>
       <style>body{font:15px/1.5 ui-sans-serif,sans-serif;margin:2rem auto;max-width:46rem;color:#1c1712} code{background:#f4efe6;padding:0 .3rem}</style></head>
@@ -751,14 +707,3 @@ function setSession(c: { header: (name: string, value: string) => void }, sessio
   setCookie(c as never, "nr_csrf", session.csrf, { httpOnly: false, sameSite: "Lax", path: "/", secure, maxAge });
 }
 
-function openApi() {
-  return {
-    openapi: "3.1.0",
-    info: {
-      title: `${product.name} API`,
-      version: product.version,
-      description: `${product.pitch} Cookie sessions use a CSRF header. API keys use Authorization: Bearer nr_… and scopes read, draft, schedule, publish, reply, spend.`,
-    },
-    paths: Object.fromEntries(apiPaths.filter((path) => path.startsWith("/v1") || path === "/mcp" || path === "/health").map((path) => [path.replace(/:([A-Za-z]+)/g, "{$1}"), { get: { summary: path }, post: { summary: path } }])),
-  };
-}
